@@ -1,0 +1,17 @@
+syntax = "proto3";
+package shop.v1;
+
+message Customer {
+  string id = 1;
+  string name = 2;
+}
+
+message Order {
+  int64 order_id = 1;
+  Customer customer = 2;
+  repeated Line lines = 3;
+  message Line {
+    string sku = 1;
+    int32 qty = 2;
+  }
+}

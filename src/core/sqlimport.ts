@@ -1,4 +1,4 @@
-import type { Attribute, DataModel, Entity, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
+import type { IndexKind, Attribute, DataModel, Entity, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
 import { BACKSLASH_STRINGS } from './ddl';
 import { MAX, sameType } from './datatypes';
 import { layoutEntities } from './layout';
@@ -93,6 +93,30 @@ export function tokenize(src: string, backslashEscapes = false): Tok[] {
 interface QName {
   schema?: string;
   name: string;
+}
+
+/** Removes parentheses that wrap the whole expression: ((a = 1)) -> a = 1. */
+function stripOuterParens(text: string): string {
+  let s = text.trim();
+  for (;;) {
+    if (!s.startsWith('(') || !s.endsWith(')')) return s;
+    let depth = 0;
+    let quote = '';
+    let wraps = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0 && i < s.length - 1) {
+        wraps = false;
+        break;
+      }
+    }
+    if (!wraps) return s;
+    s = s.slice(1, -1).trim();
+  }
 }
 
 class Cursor {
@@ -205,6 +229,9 @@ interface PIndex {
   name?: string;
   cols: string[];
   unique: boolean;
+  kind?: IndexKind;
+  where?: string;
+  include?: string[];
 }
 interface PTable extends QName {
   columns: PCol[];
@@ -528,8 +555,10 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
     let unique = false;
     let materialized = false;
     let kind = '';
+    const mods = new Set<string>();
     while (j < Math.min(t.length, 10)) {
       const u = c.kw(j);
+      mods.add(u);
       if (u === 'UNIQUE') unique = true;
       if (u === 'MATERIALIZED') materialized = true;
       if (u === 'TABLE' || u === 'VIEW' || u === 'INDEX') {
@@ -625,17 +654,43 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
       parsed.views.push({ ...nm, sql: src.slice(as.b, t[t.length - 1].b).trim() });
     } else {
       const ixName = c.kw() === 'ON' ? undefined : c.name()?.name;
+      // Teradata puts the column list before the table: CREATE INDEX name (cols) ON table
+      const early = c.p('(') ? c.colList() : null;
       if (!c.eat('ON')) return;
       c.eat('ONLY');
       const on = c.name();
       if (!on) return;
-      if (c.eat('USING')) c.i++;
+      let ixKind: IndexKind | undefined =
+        mods.has('COLUMNSTORE') ? 'columnstore' : mods.has('CLUSTERED') ? 'clustered' : mods.has('BITMAP') ? 'bitmap' : mods.has('FULLTEXT') ? 'fulltext' : undefined;
+      const method = () => {
+        if (!c.eat('USING')) return;
+        const m = c.ident()?.toLowerCase();
+        if (m === 'hash' || m === 'gin' || m === 'gist' || m === 'brin') ixKind = m;
+      };
+      method();
       const table = findTable(parsed, on);
       if (!table) {
         parsed.warnings.push(`Index ${ixName ?? '?'}: table ${on.name} is not defined in the script.`);
         return;
       }
-      if (c.p('(')) table.indexes.push({ name: ixName, cols: c.colList(), unique });
+      const cols = early ?? (c.p('(') ? c.colList() : null);
+      if (!cols) return;
+      method(); // MySQL writes USING after the column list
+      let include: string[] | undefined;
+      let where: string | undefined;
+      while (!c.done()) {
+        if (c.kw() === 'INCLUDE' && c.p('(', 1)) {
+          c.i++;
+          include = c.colList();
+          continue;
+        }
+        if (c.kw() === 'WHERE' && c.peek(1)) {
+          where = stripOuterParens(src.slice(c.peek(1)!.a, t[t.length - 1].b).trim());
+          break;
+        }
+        c.i++;
+      }
+      table.indexes.push({ name: ixName, cols, unique, kind: ixKind, where, include });
     }
     return;
   }
@@ -740,8 +795,73 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
   }
 }
 
+/** Start of a stored program whose body contains semicolons. */
+const PROGRAM_HEAD =
+  /^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:DEFINER\s*=\s*\S+\s+)?(PROCEDURE|FUNCTION|TRIGGER|PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|EVENT)\s+([^\s(]+)/im;
+
+function pushProgram(parsed: Parsed, text: string, head: RegExpExecArray): void {
+  const word = head[1].toUpperCase().replace(/\s+/g, ' ');
+  const kind = OBJECT_KINDS[word] ?? 'other';
+  const name = head[2].split('.').pop()!.replace(/[[\]"`]/g, '');
+  parsed.objects.push({ kind, name, sql: text.trim().replace(/;+\s*$/, '') });
+}
+
+/** MySQL client scripts: DELIMITER changes the statement terminator around stored programs. */
+function parseDelimited(sql: string, backslashEscapes: boolean, parsed: Parsed): void {
+  let delimiter = ';';
+  let buffer: string[] = [];
+  const flush = () => {
+    const text = buffer.join('\n');
+    buffer = [];
+    if (!text.trim()) return;
+    if (delimiter === ';') {
+      parseBatch(text, backslashEscapes, parsed);
+      return;
+    }
+    for (const part of text.split(delimiter)) {
+      if (!part.trim()) continue;
+      const head = PROGRAM_HEAD.exec(part);
+      if (head && part.slice(0, head.index).trim() === '') pushProgram(parsed, part, head);
+      else parseBatch(part, backslashEscapes, parsed);
+    }
+  };
+  for (const line of sql.split(/\r?\n/)) {
+    const m = /^[ \t]*DELIMITER[ \t]+(\S+)[ \t]*$/i.exec(line);
+    if (m) {
+      flush();
+      delimiter = m[1];
+    } else {
+      buffer.push(line);
+    }
+  }
+  flush();
+}
+
+/** Oracle scripts: a line holding only "/" ends a PL/SQL block. */
+function parseSlashBlocks(sql: string, backslashEscapes: boolean, parsed: Parsed): void {
+  const chunks = sql.split(/^[ \t]*\/[ \t]*$/m);
+  chunks.forEach((chunk, i) => {
+    const terminated = i < chunks.length - 1;
+    const head = terminated ? PROGRAM_HEAD.exec(chunk) : null;
+    if (!head) {
+      parseBatch(chunk, backslashEscapes, parsed);
+      return;
+    }
+    parseBatch(chunk.slice(0, head.index), backslashEscapes, parsed);
+    pushProgram(parsed, chunk.slice(head.index), head);
+  });
+}
+
 export function parseSql(sql: string, backslashEscapes = false): Parsed {
   const parsed: Parsed = { tables: [], views: [], objects: [], warnings: [] };
+  if (/^[ \t]*DELIMITER[ \t]+\S+[ \t]*$/im.test(sql)) {
+    parseDelimited(sql, backslashEscapes, parsed);
+    return parsed;
+  }
+  if (/^[ \t]*\/[ \t]*$/m.test(sql) && !/^[ \t]*GO[ \t]*$/im.test(sql)) {
+    parseSlashBlocks(sql, backslashEscapes, parsed);
+    return parsed;
+  }
   // T-SQL: GO ends a batch. A batch that creates a procedure, function or trigger is one object,
   // whatever semicolons its body contains.
   for (const batch of sql.split(/^[ \t]*GO[ \t]*(?:--.*)?$/gim)) {
@@ -778,7 +898,10 @@ function parseBatch(src: string, backslashEscapes: boolean, parsed: Parsed): voi
 }
 
 export function detectPlatform(sql: string): Platform {
-  const score: Record<Platform, number> = { sqlserver: 0, postgres: 0, mysql: 0, oracle: 0, snowflake: 0, bigquery: 0, redshift: 0, databricks: 0, synapse: 0 };
+  const score: Record<Platform, number> = {
+    sqlserver: 0, postgres: 0, mysql: 0, oracle: 0, snowflake: 0, bigquery: 0, redshift: 0, databricks: 0, synapse: 0,
+    fabric: 0, teradata: 0, db2: 0, hana: 0,
+  };
   const count = (re: RegExp) => (sql.match(re) ?? []).length;
   score.sqlserver = count(/\[[A-Za-z_]\w*\]/g) + 3 * count(/^\s*GO\s*$/gim) + 2 * count(/\b(NVARCHAR|DATETIME2|UNIQUEIDENTIFIER|IDENTITY\s*\()/gi);
   score.mysql = count(/`/g) / 2 + 3 * count(/\b(AUTO_INCREMENT|ENGINE\s*=)/gi);
@@ -788,6 +911,8 @@ export function detectPlatform(sql: string): Platform {
   score.bigquery = 3 * count(/\b(INT64|FLOAT64|BIGNUMERIC)\b/gi) + 3 * count(/\bOPTIONS\s*\(/gi) + count(/\bSTRING\b/gi);
   score.redshift = 3 * count(/\b(DISTKEY|SORTKEY|DISTSTYLE|VARBYTE|SUPER)\b/gi);
   score.databricks = 3 * count(/\b(TBLPROPERTIES|USING\s+DELTA)\b/gi) + count(/\bSTRING\b/gi);
+  score.teradata = 3 * count(/\b(MULTISET|BYTEINT|VARBYTE|NO\s+FALLBACK)\b/gi);
+  score.hana = 4 * count(/\bCREATE\s+(COLUMN|ROW)\s+TABLE\b/gi);
   score.synapse = 4 * count(/\b(DISTRIBUTION\s*=|NONCLUSTERED\s*\([^)]*\)\s*NOT\s+ENFORCED)/gi);
   let best: Platform = 'sqlserver';
   for (const p of Object.keys(score) as Platform[]) if (score[p] > score[best]) best = p;
@@ -884,7 +1009,14 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
         name: uniqueName(base, entity.indexes.map((x) => x.name), '_'),
         unique: ix.unique,
         attributeIds: ids as string[],
+        kind: ix.kind,
+        where: ix.where,
+        includeIds: ix.include?.map(attrId).filter((x): x is string => !!x && !ids.includes(x)),
       });
+      const last = entity.indexes[entity.indexes.length - 1];
+      if (!last.includeIds?.length) delete last.includeIds;
+      if (!last.kind) delete last.kind;
+      if (!last.where) delete last.where;
     }
     if (t.checks.length) {
       entity.checks = [];

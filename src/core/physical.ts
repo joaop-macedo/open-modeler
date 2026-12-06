@@ -3,6 +3,7 @@ import { convertType } from './datatypes';
 import { DEFAULT_DISPLAY, findFreeSpot, intersects, layoutEntities, measureEntity, type Rect } from './layout';
 import { createModel, fkAttrIds, mainSubmodel, submodelEntities, syncForeignKeys } from './model';
 import { applyNaming, logicalName } from './naming';
+import { applyDomainChecks } from './patterns';
 import { applySubtypeStrategy, type SubtypeStrategy } from './subtypes';
 import { clone, uid, uniqueName } from './util';
 
@@ -63,6 +64,9 @@ export function deriveModel(
       termId: e.termId,
       owner: e.owner,
       steward: e.steward,
+      scd: e.scd,
+      retention: e.retention,
+      props: e.props ? { ...e.props } : undefined,
       checks: e.checks?.map((c) => ({ ...c, id: uid() })),
       sourceId: e.id,
       attributes: e.attributes.map((a) => {
@@ -76,6 +80,7 @@ export function deriveModel(
           scale: t.scale,
           identity: kind === 'physical' ? a.identity : undefined,
           tags: a.tags ? [...a.tags] : undefined,
+          props: a.props ? { ...a.props } : undefined,
           sourceId: origin.get(a.id) ?? a.id,
         };
         colNames.push(na.name);
@@ -92,6 +97,9 @@ export function deriveModel(
         : rename(ix.name),
       unique: ix.unique,
       attributeIds: ix.attributeIds.map((x) => aMap.get(x)!).filter(Boolean),
+      ...(ix.kind ? { kind: ix.kind } : {}),
+      ...(ix.where ? { where: ix.where } : {}),
+      ...(ix.includeIds?.length ? { includeIds: ix.includeIds.map((x) => aMap.get(x)!).filter(Boolean) } : {}),
     }));
     tableNames.push(ne.name);
     eMap.set(e.id, ne.id);
@@ -110,6 +118,7 @@ export function deriveModel(
       isMain: s.isMain,
       entityIds: s.entityIds.map((id) => eMap.get(id)!).filter(Boolean),
       positions,
+      ...(s.notes?.length ? { notes: s.notes.map((n) => ({ ...n, id: uid() })) } : {}),
     };
   });
 
@@ -191,6 +200,8 @@ export function deriveModel(
   }
   if (!mainSubmodel(target)) throw new Error('derived model has no main submodel');
   syncForeignKeys(target);
+  // Reference values of domains become CHECK ... IN (...) where the platform has check constraints.
+  applyDomainChecks(target, doc.domains);
 
   // Diagram clean-up. Physical names and types are usually wider than logical ones, and
   // associative tables are new: place those in free space, and if boxes still overlap,

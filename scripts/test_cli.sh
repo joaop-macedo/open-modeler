@@ -41,4 +41,63 @@ $CLI run $O/prefix.mjs $O/sample.dmj --out $O/cli_scripted.dmj 2>/dev/null; chec
 $CLI ddl $O/cli_scripted.dmj --model Warehouse > $O/cli_scripted_postgres.sql 2>/dev/null; check "scripted model generates DDL" 0 $? "CREATE TABLE DW_CUSTOMER" $O/cli_scripted_postgres.sql
 echo 'export default 5;' > $O/bad.mjs
 $CLI run $O/bad.mjs $O/sample.dmj > /dev/null 2> $O/cli_err.txt; check "run rejects a script without a function" 1 $? "must export a default function" $O/cli_err.txt
+
+# --- 0.4: schema formats ---------------------------------------------------------------------
+F=tests/fixtures
+$CLI import $F/order.schema.json --out $O/cli_js.dmj 2> $O/cli_err.txt; check "import JSON Schema (format guessed)" 0 $? "3 entities, 2 relationships, 0 lineage links (jsonschema)" $O/cli_err.txt
+$CLI import $F/petstore.json --out $O/cli_api.dmj 2> $O/cli_err.txt; check "import OpenAPI" 0 $? "2 entities, 1 relationships, 0 lineage links (openapi)" $O/cli_err.txt
+$CLI import $F/order.avsc --out $O/cli_avro.dmj 2> $O/cli_err.txt; check "import Avro" 0 $? "2 entities, 1 relationships, 0 lineage links (avro)" $O/cli_err.txt
+$CLI import $F/shop.proto --out $O/cli_proto.dmj 2> $O/cli_err.txt; check "import Protocol Buffers" 0 $? "3 entities, 2 relationships, 0 lineage links (protobuf)" $O/cli_err.txt
+$CLI import $F/manifest.json --out $O/cli_dbt.dmj 2> $O/cli_err.txt; check "import dbt manifest" 0 $? "2 entities, 1 relationships, 1 lineage links (dbt)" $O/cli_err.txt
+$CLI ddl $O/cli_dbt.dmj --model jaffle > $O/cli_dbt_postgres.sql 2>/dev/null; check "dbt model generates DDL with its foreign key" 0 $? "FOREIGN KEY (customer_id) REFERENCES analytics.customers (customer_id)" $O/cli_dbt_postgres.sql
+$CLI validate $O/cli_js.dmj > /dev/null 2>&1; check "imported JSON Schema model has no errors" 0 $?
+echo 'not json at all' > $O/bad.json
+$CLI import $O/bad.json --format avro > /dev/null 2> $O/cli_err.txt; check "bad schema file is rejected with a message" 1 $? "Not valid JSON" $O/cli_err.txt
+$CLI import $F/shop.proto --format nosuch > /dev/null 2> $O/cli_err.txt; check "unknown import format" 1 $? "Unknown format" $O/cli_err.txt
+$CLI export $O/sample.dmj --format avro --model Warehouse --out $O/cli_warehouse.avsc 2>/dev/null; check "export avro" 0 $? '"logicalType": "decimal"' $O/cli_warehouse.avsc
+$CLI export $O/sample.dmj --format mongodb --model Warehouse --out $O/cli_warehouse.mongodb.js 2>/dev/null; check "export mongodb" 0 $? 'db.createCollection("CUSTOMER"' $O/cli_warehouse.mongodb.js
+$CLI export $O/sample.dmj --format docx --out $O/cli_dictionary.docx 2>/dev/null; check "export docx" 0 $?
+python3 -c "import docx,sys; d=docx.Document('$O/cli_dictionary.docx'); sys.exit(0 if len(d.tables)>5 else 1)"; check "exported docx opens in python-docx" 0 $?
+$CLI export $O/sample.dmj --format docx > /dev/null 2> $O/cli_err.txt; check "docx to stdout is refused" 1 $? "binary" $O/cli_err.txt
+$CLI export $O/sample.dmj --format crud --model Logical > $O/cli_crud.csv 2>/dev/null; check "export crud matrix" 0 $? "Process,Description" $O/cli_crud.csv
+
+# --- 0.4: live PostgreSQL (embedded server, real driver) -------------------------------------
+PORT=54377
+node scripts/pg_server.mjs $PORT > $O/pg_server.log 2>&1 &
+PGPID=$!
+for i in $(seq 1 100); do grep -q ready $O/pg_server.log 2>/dev/null && break; sleep 0.2; done
+URL="postgres://postgres@127.0.0.1:$PORT/postgres?sslmode=disable"
+$CLI db-drift $O/sample.dmj --model Warehouse > /dev/null 2> $O/cli_err.txt; check "db commands need a connection" 1 $? "MODELER_DB_URL" $O/cli_err.txt
+MODELER_DB_URL="postgres://postgres@127.0.0.1:1/x" $CLI db-drift $O/sample.dmj --model Warehouse > /dev/null 2> $O/cli_err.txt; check "unreachable server is a clear error" 1 $? "Cannot connect to PostgreSQL" $O/cli_err.txt
+export MODELER_DB_URL="$URL"
+$CLI db-drift $O/sample.dmj --model Logical > /dev/null 2> $O/cli_err.txt; check "db-drift refuses a logical model" 1 $? "needs a physical model" $O/cli_err.txt
+$CLI db-drift $O/sample.dmj --model Warehouse > $O/cli_db.txt 2>/dev/null; check "db-drift: empty database differs" 2 $? "Create table CUSTOMER" $O/cli_db.txt
+$CLI db-apply $O/sample.dmj --model Warehouse > $O/cli_db_apply.sql 2> $O/cli_err.txt; check "db-apply without --yes is a dry run" 2 $? "dry run" $O/cli_err.txt
+$CLI db-drift $O/sample.dmj --model Warehouse > /dev/null 2>&1; check "dry run changed nothing" 2 $?
+$CLI db-apply $O/sample.dmj --model Warehouse --yes > /dev/null 2> $O/cli_err.txt; check "db-apply --yes creates the schema" 0 $? "0 difference(s) left" $O/cli_err.txt
+$CLI db-drift $O/sample.dmj --model Warehouse > $O/cli_db.txt 2>/dev/null; check "db-drift: database now matches" 0 $? "No differences" $O/cli_db.txt
+$CLI db-apply $O/sample.dmj --model Warehouse --yes > $O/cli_db.txt 2>/dev/null; check "db-apply is idempotent" 0 $? "nothing to apply" $O/cli_db.txt
+$CLI db-import --out $O/cli_live.dmj 2> $O/cli_err.txt; check "db-import reverse engineers the live schema" 0 $? "7 tables, 0 views, 7 relationships (schema public)" $O/cli_err.txt
+$CLI diff $O/sample.dmj $O/cli_live.dmj --model Warehouse --target public > $O/cli_diff.txt 2>/dev/null; check "live import equals the design" 0 $? "No differences" $O/cli_diff.txt
+cat > $O/evolve.mjs <<'JS'
+// The design moves on: one column added, one widened, one dropped.
+export default (doc) => {
+  const m = doc.models.find((x) => x.name === 'Warehouse');
+  const c = m.entities.find((e) => e.name === 'CUSTOMER');
+  c.attributes.push({ id: 'newcol', name: 'PHONE', dataType: 'VARCHAR', length: 30, nullable: true, isPK: false });
+  c.attributes.find((a) => a.name === 'CUSTOMER_NAME').length = 200;
+  const s = m.entities.find((e) => e.name === 'SUPPLIER');
+  s.attributes = s.attributes.filter((a) => a.name !== 'LEGACY_CODE' && a.name !== 'SUPPLIER_NAME');
+};
+JS
+$CLI run $O/evolve.mjs $O/sample.dmj --out $O/cli_evolved.dmj 2>/dev/null; check "design evolves" 0 $?
+$CLI db-drift $O/cli_evolved.dmj --model Warehouse --sql > $O/cli_db_alter.sql 2>/dev/null; check "db-drift --sql writes the ALTER script" 2 $? "ALTER TABLE public.customer ADD COLUMN PHONE VARCHAR(30) NULL" $O/cli_db_alter.sql
+$CLI db-apply $O/cli_evolved.dmj --model Warehouse --yes > /dev/null 2> $O/cli_err.txt; check "db-apply refuses to drop a column" 1 $? "would delete data" $O/cli_err.txt
+$CLI db-drift $O/cli_evolved.dmj --model Warehouse > /dev/null 2>&1; check "refusal changed nothing" 2 $?
+$CLI db-apply $O/cli_evolved.dmj --model Warehouse --yes --allow-drop > /dev/null 2> $O/cli_err.txt; check "db-apply --allow-drop applies everything" 0 $? "0 difference(s) left" $O/cli_err.txt
+$CLI db-drift $O/cli_evolved.dmj --model Warehouse > $O/cli_db.txt 2>/dev/null; check "evolved design matches the database" 0 $? "No differences" $O/cli_db.txt
+$CLI db-import --schema nosuch --out $O/cli_none.dmj > /dev/null 2> $O/cli_err.txt; check "an empty schema gives an empty model, not an error" 0 $? "0 tables" $O/cli_err.txt
+unset MODELER_DB_URL
+kill $PGPID 2>/dev/null
+wait $PGPID 2>/dev/null
 exit $fail

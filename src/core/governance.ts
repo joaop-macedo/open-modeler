@@ -132,3 +132,115 @@ export function termUsage(doc: ModelDocument, termId: Id): string[] {
   }
   return out;
 }
+
+export interface GraphNode {
+  key: string;
+  ref: NodeRef;
+  label: string;
+  modelName: string;
+  /** Layer (column) from the sources on the left to the final targets on the right, and position inside it. */
+  col: number;
+  row: number;
+}
+export interface GraphEdge {
+  from: string;
+  to: string;
+  via: LineageEdge['via'];
+  /** Number of column-level mappings folded into this edge, and their details. */
+  count: number;
+  details: string[];
+}
+export interface LineageGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  cols: number;
+  rows: number;
+}
+
+/**
+ * Lineage as a layered graph for drawing. With `focus`, only what is upstream or downstream of
+ * that entity is kept. Cycles are tolerated: an edge that would close one does not move layers.
+ */
+export function lineageGraph(doc: ModelDocument, focus?: NodeRef): LineageGraph {
+  const merged = new Map<string, GraphEdge>();
+  const refs = new Map<string, NodeRef>();
+  for (const e of lineageEdges(doc)) {
+    const from = key(e.from);
+    const to = key(e.to);
+    if (from === to) continue;
+    refs.set(from, e.from);
+    refs.set(to, e.to);
+    const id = `${from}>${to}>${e.via}`;
+    const edge = merged.get(id) ?? { from, to, via: e.via, count: 0, details: [] };
+    edge.count++;
+    if (e.detail && edge.details.length < 50) edge.details.push(e.detail);
+    merged.set(id, edge);
+  }
+  let edges = [...merged.values()];
+  if (focus) {
+    const keep = new Set([key(focus)]);
+    for (const direction of ['upstream', 'downstream'] as const) {
+      let frontier = [key(focus)];
+      const seen = new Set(frontier);
+      while (frontier.length) {
+        const next: string[] = [];
+        for (const k of frontier) {
+          for (const e of edges) {
+            const [here, there] = direction === 'upstream' ? [e.to, e.from] : [e.from, e.to];
+            if (here === k && !seen.has(there)) {
+              seen.add(there);
+              keep.add(there);
+              next.push(there);
+            }
+          }
+        }
+        frontier = next;
+      }
+    }
+    edges = edges.filter((e) => keep.has(e.from) && keep.has(e.to));
+    refs.set(key(focus), focus);
+    for (const k of [...refs.keys()]) if (!keep.has(k)) refs.delete(k);
+  }
+  const keys = [...refs.keys()].filter((k) => edges.some((e) => e.from === k || e.to === k) || (focus && k === key(focus)));
+  // Longest-path layering, bounded so that a cycle cannot loop forever.
+  const col = new Map(keys.map((k) => [k, 0]));
+  for (let pass = 0; pass < keys.length; pass++) {
+    let moved = false;
+    for (const e of edges) {
+      const want = (col.get(e.from) ?? 0) + 1;
+      if (want > (col.get(e.to) ?? 0) && want <= keys.length) {
+        col.set(e.to, want);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  const labelOf = (k: string) => {
+    const ref = refs.get(k)!;
+    const model = doc.models.find((m) => m.id === ref.modelId);
+    return { label: model?.entities.find((e) => e.id === ref.entityId)?.name ?? '?', modelName: model?.name ?? '?' };
+  };
+  const layers = new Map<number, string[]>();
+  for (const k of keys) layers.set(col.get(k)!, [...(layers.get(col.get(k)!) ?? []), k]);
+  const row = new Map<string, number>();
+  const sorted = [...layers.keys()].sort((a, b) => a - b);
+  for (const c of sorted) {
+    const list = layers.get(c)!;
+    // Order by the average row of the nodes feeding each node: fewer crossings.
+    const weight = (k: string) => {
+      const ins = edges.filter((e) => e.to === k && row.has(e.from)).map((e) => row.get(e.from)!);
+      return ins.length ? ins.reduce((a, b) => a + b, 0) / ins.length : Number.MAX_SAFE_INTEGER;
+    };
+    const order = list
+      .map((k) => ({ k, w: weight(k), ...labelOf(k) }))
+      .sort((a, b) => a.w - b.w || a.modelName.localeCompare(b.modelName) || a.label.localeCompare(b.label));
+    order.forEach((o, i) => row.set(o.k, i));
+  }
+  const nodes = keys.map((k) => ({ key: k, ref: refs.get(k)!, ...labelOf(k), col: col.get(k)!, row: row.get(k)! }));
+  return {
+    nodes,
+    edges,
+    cols: nodes.length ? Math.max(...nodes.map((n) => n.col)) + 1 : 0,
+    rows: nodes.length ? Math.max(...nodes.map((n) => n.row)) + 1 : 0,
+  };
+}

@@ -165,7 +165,10 @@ function rootAttr(model: DataModel, entityId: Id, attrId: Id): string {
 function removeAttr(entity: Entity, attrId: Id): void {
   const i = entity.attributes.findIndex((a) => a.id === attrId);
   if (i >= 0) entity.attributes.splice(i, 1);
-  for (const ix of entity.indexes) ix.attributeIds = ix.attributeIds.filter((x) => x !== attrId);
+  for (const ix of entity.indexes) {
+    ix.attributeIds = ix.attributeIds.filter((x) => x !== attrId);
+    if (ix.includeIds) ix.includeIds = ix.includeIds.filter((x) => x !== attrId);
+  }
   entity.indexes = entity.indexes.filter((ix) => ix.attributeIds.length > 0);
 }
 
@@ -492,7 +495,10 @@ export function duplicateEntities(model: DataModel, submodelId: Id, ids: Id[]): 
         attrMap.set(a.id, na.id);
         return na;
       }),
-      indexes: src.indexes.map((ix) => ({ ...ix, id: uid(), attributeIds: ix.attributeIds.map((x) => attrMap.get(x)!) })),
+      indexes: src.indexes.map((ix) => ({
+        ...ix, id: uid(), attributeIds: ix.attributeIds.map((x) => attrMap.get(x)!),
+        ...(ix.includeIds ? { includeIds: ix.includeIds.map((x) => attrMap.get(x)!) } : {}),
+      })),
     };
     model.entities.push(copy);
     const p = sub.positions[id] ?? main.positions[id] ?? { x: 0, y: 0 };

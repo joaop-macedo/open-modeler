@@ -1,6 +1,7 @@
 /**
  * Modeler command line: the same engine as the desktop app, for CI/CD pipelines.
- * Reads .dmj model files and SQL scripts from disk; never touches the network.
+ * Reads .dmj model files, SQL scripts and schema files from disk. The only commands that open a
+ * network connection are db-import, db-drift and db-apply, and only to the database you name.
  *
  * Exit codes: 0 ok, 1 usage or input error, 2 a check failed (validation problems, drift, differences).
  */
@@ -23,6 +24,12 @@ import { applyNaming } from '../src/core/naming';
 import { generateReport } from '../src/core/report';
 import { detectPlatform, importSql } from '../src/core/sqlimport';
 import { validateModel } from '../src/core/validate';
+import { generateDocx } from '../src/core/docx';
+import { avroSchema, detectInterop, importInterop, INTEROP_FORMATS, mongoValidators, type InteropFormat } from '../src/core/interop';
+import { pgSchemaDdl } from '../src/core/pgcatalog';
+import { crudCsv } from '../src/core/process';
+import { addAuditColumns, applyDomainChecks, applyScd } from '../src/core/patterns';
+import { connect, DbError } from './db';
 
 const HELP = `modeler <command> [options]
 
@@ -30,19 +37,30 @@ const HELP = `modeler <command> [options]
   ddl      <file.dmj> --model NAME [--drop] [--quote] [--out FILE]    generate the DDL script of a physical model
   diff     <a.dmj> <b.dmj> --model NAME [--target NAME] [--sql]       changes that turn model NAME of b into model NAME of a; exit 2 when any
   drift    <file.dmj> --model NAME --ddl schema.sql [--sql]           compare a physical model with a database DDL dump; exit 2 on drift
-  import   <schema.sql> [--platform P] [--infer] [--out FILE.dmj]     reverse engineer a DDL script into a model file
-  export   <file.dmj> --format csv|stm|jsonschema|dbt|html [--model NAME] [--out FILE]
+  import   <file> [--format F] [--platform P] [--infer] [--out FILE.dmj]
+                                                                      reverse engineer a DDL script (F = sql) or a schema file
+                                                                      (F = ${INTEROP_FORMATS.map((f) => f.id).join(', ')}); F is guessed when omitted
+  export   <file.dmj> --format csv|stm|jsonschema|dbt|html|avro|mongodb|crud|docx [--model NAME] [--out FILE]
   models   <file.dmj>                                                 list the models in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
-Platforms: ${PLATFORMS.join(', ')}. Output goes to stdout unless --out is given.`;
+Live PostgreSQL (needs "npm install pg" next to modeler.mjs; connection from --url or MODELER_DB_URL):
+  db-import [--schema public] [--infer] [--out FILE.dmj]              reverse engineer a live schema into a model file
+  db-drift  <file.dmj> --model NAME [--schema public] [--sql]         compare a physical model with the live schema; exit 2 on drift
+  db-apply  <file.dmj> --model NAME [--schema public] [--yes] [--allow-drop]
+                                                                      make the live schema match the model, in one transaction.
+                                                                      Without --yes it only prints the script. Statements that
+                                                                      drop tables or columns are refused without --allow-drop.
+
+Platforms: ${PLATFORMS.join(', ')}. Output goes to stdout unless --out is given.
+Prefer MODELER_DB_URL to --url: command lines are visible to other users and stay in shell history.`;
 
 class UsageError extends Error {}
 
 function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(['drop', 'quote', 'sql', 'infer', 'help']);
+  const flags = new Set(['drop', 'quote', 'sql', 'infer', 'help', 'yes', 'allow-drop']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) {
@@ -80,10 +98,12 @@ function pick(doc: ModelDocument, name: string | true | undefined, physical = fa
   return model;
 }
 
-function emit(text: string, out: string | true | undefined): void {
+function emit(text: string | Uint8Array, out: string | true | undefined): void {
   if (typeof out === 'string') {
     writeFileSync(out, text);
     process.stderr.write(`wrote ${out}\n`);
+  } else if (typeof text !== 'string') {
+    throw new UsageError('This format is binary: pass --out FILE.');
   } else {
     process.stdout.write(text.endsWith('\n') ? text : text + '\n');
   }
@@ -92,7 +112,20 @@ function emit(text: string, out: string | true | undefined): void {
 /** Functions handed to automation scripts (modeler run). */
 const scriptApi = {
   ...modelApi, addSubtype, deriveModel, validateModel, generateDDL, compareModels, describeOp, opsToSql, importSql, applyNaming, uid,
+  importInterop, avroSchema, mongoValidators, applyScd, addAuditColumns, applyDomainChecks,
 };
+
+/** Reads the live schema and reverse engineers it. */
+async function liveModel(url: string | true | undefined, schema: string, infer = false) {
+  const db = await connect(typeof url === 'string' ? url : undefined);
+  try {
+    const res = importSql(await pgSchemaDdl(db.query, schema), 'postgres', schema, { inferRelationships: infer });
+    for (const w of res.warnings) process.stderr.write(`warning: ${w}\n`);
+    return res;
+  } finally {
+    await db.close();
+  }
+}
 
 async function run(argv: string[]): Promise<number> {
   const { pos, opt } = parseArgs(argv);
@@ -128,7 +161,7 @@ async function run(argv: string[]): Promise<number> {
       const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
       let failing = 0;
       for (const m of models) {
-        for (const issue of validateModel(m, doc.rules)) {
+        for (const issue of validateModel(m, doc.rules, doc.naming)) {
           const rank = { error: 0, warning: 1, info: 2 }[issue.severity];
           if (rank > level) continue;
           failing++;
@@ -167,9 +200,76 @@ async function run(argv: string[]): Promise<number> {
       process.stderr.write(`${ops.length} difference(s)\n`);
       return ops.length ? 2 : 0;
     }
+    case 'db-import': {
+      const schema = typeof opt.schema === 'string' ? opt.schema : 'public';
+      const res = await liveModel(opt.url, schema, !!opt.infer);
+      const doc = createDocument(schema);
+      doc.models = [res.model];
+      emit(serializeDocument(doc), opt.out);
+      process.stderr.write(`${res.tables} tables, ${res.views} views, ${res.relationships} relationships (schema ${schema})\n`);
+      return 0;
+    }
+    case 'db-drift':
+    case 'db-apply': {
+      const doc = load(files[0]);
+      const source = pick(doc, opt.model, true);
+      if (source.platform !== 'postgres') throw new UsageError(`Model "${source.name}" targets ${source.platform}; live connections exist for PostgreSQL only.`);
+      const schema = typeof opt.schema === 'string' ? opt.schema : 'public';
+      const ops = compareModels(source, (await liveModel(opt.url, schema)).model);
+      if (command === 'db-drift') {
+        emit(opt.sql ? opsToSql(ops, 'postgres') : ops.map(describeOp).join('\n') || 'No differences.', opt.out);
+        process.stderr.write(`${ops.length} difference(s)\n`);
+        return ops.length ? 2 : 0;
+      }
+      if (!ops.length) {
+        emit('No differences: nothing to apply.', undefined);
+        return 0;
+      }
+      const destructive = ops.filter((op) => op.kind === 'dropTable' || op.kind === 'dropColumn');
+      if (destructive.length && !opt['allow-drop']) {
+        for (const op of destructive) process.stderr.write(`refused: ${describeOp(op)}\n`);
+        throw new UsageError(`${destructive.length} change(s) would delete data. Review them, then repeat with --allow-drop.`);
+      }
+      const script = opsToSql(ops, 'postgres');
+      emit(script, opt.out);
+      if (!opt.yes) {
+        process.stderr.write(`${ops.length} change(s) not applied: this was a dry run. Repeat with --yes to execute.\n`);
+        return 2;
+      }
+      const db = await connect(typeof opt.url === 'string' ? opt.url : undefined);
+      try {
+        await db.runScript(script, schema === 'public' ? undefined : schema);
+      } finally {
+        await db.close();
+      }
+      // Trust nothing: read the schema again and compare.
+      const left = compareModels(source, (await liveModel(opt.url, schema)).model);
+      for (const op of left) process.stderr.write(`still different: ${describeOp(op)}\n`);
+      process.stderr.write(`${ops.length} change(s) applied, ${left.length} difference(s) left\n`);
+      return left.length ? 2 : 0;
+    }
     case 'import': {
-      if (!files[0]) throw new UsageError('Missing SQL script.');
+      if (!files[0]) throw new UsageError('Missing input file.');
       const sql = readFileSync(files[0], 'utf8');
+      const stem = files[0].replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+      const asked = typeof opt.format === 'string' ? opt.format : undefined;
+      const format = asked ?? (/\.(sql|ddl)$/i.test(files[0]) ? 'sql' : detectInterop(sql, files[0]) ?? 'sql');
+      if (format !== 'sql') {
+        if (!INTEROP_FORMATS.some((f) => f.id === format)) throw new UsageError(`Unknown format "${format}". Use sql, ${INTEROP_FORMATS.map((f) => f.id).join(', ')}.`);
+        let res;
+        try {
+          res = importInterop(format as InteropFormat, sql, stem);
+        } catch (err) {
+          throw new UsageError(`${files[0]}: ${(err as Error).message}`);
+        }
+        for (const n of res.notes) process.stderr.write(`note: ${n}\n`);
+        const doc = createDocument(stem);
+        doc.models = [res.model];
+        doc.mappings = res.mappings;
+        emit(serializeDocument(doc), opt.out);
+        process.stderr.write(`${res.entities} entities, ${res.relationships} relationships, ${res.mappings.length} lineage links (${format})\n`);
+        return 0;
+      }
       const platform = (typeof opt.platform === 'string' ? opt.platform : detectPlatform(sql)) as Platform;
       if (typeof opt.platform !== 'string') process.stderr.write(`warning: platform guessed as ${platform} from the script; pass --platform to be sure\n`);
       if (!PLATFORMS.includes(platform)) throw new UsageError(`Unknown platform "${platform}". Use one of: ${PLATFORMS.join(', ')}`);
@@ -191,8 +291,12 @@ async function run(argv: string[]): Promise<number> {
         : format === 'html' ? generateReport(doc)
         : format === 'jsonschema' ? jsonSchema(model())
         : format === 'dbt' ? dbtSchemaYaml(model())
+        : format === 'avro' ? avroSchema(model())
+        : format === 'mongodb' ? mongoValidators(model())
+        : format === 'crud' ? crudCsv(doc, model())
+        : format === 'docx' ? generateDocx(doc, new Date().toISOString().slice(0, 10))
         : null;
-      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt or html.');
+      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud or docx.');
       emit(text, opt.out);
       return 0;
     }
@@ -212,7 +316,7 @@ run(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (err) => {
-    process.stderr.write(`${err instanceof UsageError ? err.message : `Unexpected error: ${(err as Error).stack}`}\n`);
+    process.stderr.write(`${err instanceof UsageError || err instanceof DbError ? err.message : `Unexpected error: ${(err as Error).stack}`}\n`);
     process.exitCode = 1;
   },
 );

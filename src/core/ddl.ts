@@ -1,4 +1,4 @@
-import type { Attribute, DataModel, Entity, Id, IndexDef, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
+import type { Attribute, DataModel, Entity, Id, IndexDef, IndexKind, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
 import { formatType } from './datatypes';
 
 export interface DdlOptions {
@@ -54,6 +54,12 @@ export interface Dialect {
   /** Statements are separated by GO batches. */
   batch: boolean;
   nameLimit: number;
+  /** Keys cannot be declared inside CREATE TABLE; they are added with ALTER TABLE (Fabric). */
+  pkByAlter?: boolean;
+  /** False when column defaults are not supported. */
+  defaults?: boolean;
+  /** Keyword(s) for a unique constraint. */
+  uniqueKeyword?: string;
 }
 
 const named = (suffix = '') => (name: string, cols: string) => `CONSTRAINT ${name} PRIMARY KEY (${cols})${suffix}`;
@@ -82,6 +88,14 @@ export const DIALECT: Record<Platform, Dialect> = {
     ...BASE, quote: 'bracket', identity: 'IDENTITY(1,1)', pk: (name, cols) => `CONSTRAINT ${name} PRIMARY KEY NONCLUSTERED (${cols}) NOT ENFORCED`,
     fk: 'none', fkActions: false, indexes: 'non-unique', uniqueConstraint: ' NOT ENFORCED', checks: 'none', comments: 'none', batch: true,
   },
+  fabric: {
+    ...BASE, quote: 'bracket', identity: 'IDENTITY', pk: (name, cols) => `CONSTRAINT ${name} PRIMARY KEY NONCLUSTERED (${cols}) NOT ENFORCED`,
+    pkByAlter: true, defaults: false, fk: 'declared', fkSuffix: ' NOT ENFORCED', fkActions: false, indexes: 'none',
+    uniqueConstraint: ' NOT ENFORCED', uniqueKeyword: 'UNIQUE NONCLUSTERED', checks: 'none', comments: 'none', batch: true,
+  },
+  teradata: { ...BASE, nullKeyword: false, fkActions: false },
+  db2: { ...BASE, nullKeyword: false },
+  hana: { ...BASE, nameLimit: 127 },
 };
 
 /** Maximum identifier length per platform. */
@@ -164,7 +178,7 @@ export function columnDef(sql: Sql, a: Attribute, comments = true): string {
   const identity = !!a.identity && d.identity !== null;
   const parts = [sql.q(a.name), formatType(a)];
   if (identity && sql.platform !== 'mysql') parts.push(d.identity!);
-  if (a.defaultValue && !identity) parts.push(`DEFAULT ${a.defaultValue}`);
+  if (a.defaultValue && !identity && d.defaults !== false) parts.push(`DEFAULT ${a.defaultValue}`);
   if (!a.nullable || identity) parts.push('NOT NULL');
   else if (d.nullKeyword) parts.push('NULL');
   if (identity && sql.platform === 'mysql') parts.push(d.identity!);
@@ -181,7 +195,12 @@ export function createTable(sql: Sql, e: Entity, comments = true): string {
   const d = sql.d;
   const lines = e.attributes.map((a) => '    ' + columnDef(sql, a, comments));
   const pk = e.attributes.filter((a) => a.isPK);
-  if (pk.length) lines.push('    ' + d.pk(sql.q(pkName(e)), sql.cols(pk.map((a) => a.name))));
+  if (pk.length && !d.pkByAlter) {
+    let text = d.pk(sql.q(pkName(e)), sql.cols(pk.map((a) => a.name)));
+    // SQL Server clusters the primary key unless told otherwise; a table has one clustered index.
+    if (sql.platform === 'sqlserver' && e.indexes.some((ix) => ix.kind === 'clustered')) text = text.replace('PRIMARY KEY (', 'PRIMARY KEY NONCLUSTERED (');
+    lines.push('    ' + text);
+  }
   if (d.checks === 'inline') {
     for (const c of e.checks ?? []) lines.push(`    CONSTRAINT ${sql.q(c.name)} CHECK (${c.expression})`);
   }
@@ -238,6 +257,7 @@ export function fkInfo(model: DataModel, r: Relationship): FkInfo | null {
 function refAction(sql: Sql, event: 'DELETE' | 'UPDATE', action: RefAction): string {
   const p = sql.platform;
   if (action === 'NO ACTION' || !sql.d.fkActions) return '';
+  if (p === 'db2' && event === 'UPDATE' && action !== 'RESTRICT') return '';
   if (p === 'oracle' && (event === 'UPDATE' || (action !== 'CASCADE' && action !== 'SET NULL'))) return '';
   if (p === 'sqlserver' && action === 'RESTRICT') return '';
   return ` ON ${event} ${action}`;
@@ -259,26 +279,73 @@ export interface IndexInfo {
   name: string;
   unique: boolean;
   cols: string[];
+  kind?: IndexKind;
+  where?: string;
+  include?: string[];
 }
 
 export function indexInfo(e: Entity, ix: IndexDef): IndexInfo {
-  const cols = ix.attributeIds
-    .map((id) => e.attributes.find((a) => a.id === id)?.name)
-    .filter((n): n is string => !!n);
-  return { name: ix.name, unique: ix.unique, cols };
+  const nameOf = (id: string) => e.attributes.find((a) => a.id === id)?.name;
+  const cols = ix.attributeIds.map(nameOf).filter((n): n is string => !!n);
+  const include = (ix.includeIds ?? []).map(nameOf).filter((n): n is string => !!n);
+  return { name: ix.name, unique: ix.unique, cols, kind: ix.kind, where: ix.where?.trim() || undefined, include: include.length ? include : undefined };
+}
+
+/** Index features beyond a plain B-tree, per platform. Platforms not listed have none. */
+export const INDEX_FEATURES: Partial<Record<Platform, { kinds: IndexKind[]; where: boolean; include: boolean }>> = {
+  sqlserver: { kinds: ['clustered', 'columnstore'], where: true, include: true },
+  postgres: { kinds: ['hash', 'gin', 'gist', 'brin'], where: true, include: true },
+  mysql: { kinds: ['fulltext'], where: false, include: false },
+  oracle: { kinds: ['bitmap'], where: false, include: false },
+};
+const NEVER_UNIQUE: ReadonlySet<IndexKind> = new Set<IndexKind>(['columnstore', 'hash', 'gin', 'gist', 'brin', 'bitmap', 'fulltext']);
+
+/** The index as the platform will really create it: unsupported options are dropped, not guessed. */
+export function effectiveIndex(platform: Platform, ix: IndexInfo): IndexInfo {
+  const feat = INDEX_FEATURES[platform];
+  const kind = ix.kind && feat?.kinds.includes(ix.kind) ? ix.kind : undefined;
+  const include = feat?.include && (!kind || kind === 'gist') && ix.include?.length ? ix.include : undefined;
+  return {
+    name: ix.name,
+    cols: ix.cols,
+    kind,
+    unique: ix.unique && !(kind && NEVER_UNIQUE.has(kind)),
+    where: feat?.where && kind !== 'clustered' ? ix.where : undefined,
+    include,
+  };
 }
 
 /** Returns the statement, or null when the platform cannot create this index. */
-export function createIndexSql(sql: Sql, table: Named, ix: IndexInfo): string | null {
-  if (!ix.cols.length) return null;
+export function createIndexSql(sql: Sql, table: Named, requested: IndexInfo): string | null {
+  if (!requested.cols.length) return null;
   const d = sql.d;
+  const p = sql.platform;
+  const ix = effectiveIndex(p, requested);
   if (d.indexes === 'full' || (d.indexes === 'non-unique' && !ix.unique)) {
-    return `CREATE ${ix.unique ? 'UNIQUE ' : ''}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)} (${sql.cols(ix.cols)})`;
+    const unique = ix.unique ? 'UNIQUE ' : '';
+    // Teradata names the columns before the table.
+    if (p === 'teradata') return `CREATE ${unique}INDEX ${sql.q(ix.name)} (${sql.cols(ix.cols)}) ON ${sql.qn(table)}`;
+    const word =
+      ix.kind === 'clustered' ? 'CLUSTERED '
+      : ix.kind === 'columnstore' ? 'NONCLUSTERED COLUMNSTORE '
+      : ix.kind === 'bitmap' ? 'BITMAP '
+      : ix.kind === 'fulltext' ? 'FULLTEXT '
+      : '';
+    const using = p === 'postgres' && ix.kind ? ` USING ${ix.kind}` : '';
+    return (
+      `CREATE ${unique}${word}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)}${using} (${sql.cols(ix.cols)})` +
+      (ix.include ? ` INCLUDE (${sql.cols(ix.include)})` : '') +
+      (ix.where ? ` WHERE ${ix.where}` : '')
+    );
   }
   if (ix.unique && d.uniqueConstraint !== null) {
-    return `ALTER TABLE ${sql.qn(table)} ADD CONSTRAINT ${sql.q(ix.name)} UNIQUE (${sql.cols(ix.cols)})${d.uniqueConstraint}`;
+    return `ALTER TABLE ${sql.qn(table)} ADD CONSTRAINT ${sql.q(ix.name)} ${d.uniqueKeyword ?? 'UNIQUE'} (${sql.cols(ix.cols)})${d.uniqueConstraint}`;
   }
   return null;
+}
+
+export function addPkSql(sql: Sql, e: Entity): string {
+  return `ALTER TABLE ${sql.qn(e)} ADD ${sql.d.pk(sql.q(pkName(e)), sql.cols(e.attributes.filter((a) => a.isPK).map((a) => a.name)))}`;
 }
 
 /** Check constraints that must be added after CREATE TABLE (Delta Lake). */
@@ -320,6 +387,11 @@ export function dropTableSql(sql: Sql, e: Named): string {
   switch (sql.platform) {
     case 'oracle':
       return `DROP TABLE ${sql.qn(e)} CASCADE CONSTRAINTS`;
+    case 'hana':
+      return `DROP TABLE ${sql.qn(e)} CASCADE`;
+    case 'teradata':
+    case 'db2':
+      return `DROP TABLE ${sql.qn(e)}`;
     case 'postgres':
     case 'redshift':
       return `DROP TABLE IF EXISTS ${sql.qn(e)} CASCADE`;
@@ -331,13 +403,37 @@ export function dropTableSql(sql: Sql, e: Named): string {
 }
 
 export function dropViewSql(sql: Sql, v: Named): string {
-  if (sql.platform === 'oracle') return `DROP VIEW ${sql.qn(v)}`;
+  if (['oracle', 'teradata', 'db2', 'hana'].includes(sql.platform)) return `DROP VIEW ${sql.qn(v)}`;
   if (sql.platform === 'synapse') return `IF OBJECT_ID(${sql.str(`${v.schema ? v.schema + '.' : ''}${v.name}`)}, N'V') IS NOT NULL DROP VIEW ${sql.qn(v)}`;
   return `DROP VIEW IF EXISTS ${sql.qn(v)}`;
 }
 
 export const viewBody = (v: Entity): string => (v.viewSql ?? '').trim().replace(/;+\s*$/, '');
 export const createViewSql = (sql: Sql, v: Entity): string => `CREATE VIEW ${sql.qn(v)} AS\n${viewBody(v)}`;
+
+/** True when SQL text mentions an object name as a whole word. */
+export function mentions(sqlText: string, name: string): boolean {
+  if (!name) return false;
+  return new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_]|$)`, 'i').test(sqlText);
+}
+
+/** Views ordered so that a view comes after the views its SQL selects from. */
+export function viewOrder<T extends { name: string; viewSql?: string }>(views: T[]): T[] {
+  const depth = new Map<T, number>();
+  const visit = (v: T, trail: Set<T>): number => {
+    const known = depth.get(v);
+    if (known !== undefined) return known;
+    if (trail.has(v)) return 0; // views that name each other: keep the given order
+    trail.add(v);
+    let d = 0;
+    for (const other of views) if (other !== v && mentions(v.viewSql ?? '', other.name)) d = Math.max(d, visit(other, trail) + 1);
+    trail.delete(v);
+    depth.set(v, d);
+    return d;
+  };
+  for (const v of views) visit(v, new Set());
+  return [...views].sort((a, b) => depth.get(a)! - depth.get(b)!);
+}
 
 /** Tables ordered so that parents come before their children (cycles are appended as-is). */
 export function dependencyOrder(model: DataModel, tables: Entity[]): Entity[] {
@@ -409,6 +505,8 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
       continue;
     }
     script.add(createTable(sql, t, opts.comments));
+    if (d.pkByAlter && t.attributes.some((a) => a.isPK)) script.add(addPkSql(sql, t));
+    if (d.defaults === false && t.attributes.some((a) => a.defaultValue)) script.comment(`Column defaults on ${t.name} skipped: not supported on ${platform}.`);
     if (t.checks?.length) {
       if (d.checks === 'none') script.comment(`${t.checks.length} check constraint(s) on ${t.name} skipped: not supported on ${platform}.`);
       if (d.checks === 'alter') for (const c of t.checks) script.add(addCheckSql(sql, t, c.name, c.expression)!);
@@ -438,7 +536,7 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
     }
     if (skipped) script.comment(`${skipped} foreign key(s) skipped: ${platform} has no foreign key constraints.`);
   }
-  for (const v of views) {
+  for (const v of viewOrder(views)) {
     if (!viewBody(v)) {
       script.comment(`View ${v.name} has no SQL and was skipped.`);
       continue;
@@ -461,6 +559,7 @@ export function tableDDL(platform: Platform, e: Entity): string {
   if (e.kind === 'view') return `${createViewSql(sql, e)};\n`;
   if (!e.attributes.length) return '-- no columns yet\n';
   const out = [createTable(sql, e) + ';'];
+  if (sql.d.pkByAlter && e.attributes.some((a) => a.isPK)) out.push(addPkSql(sql, e) + ';');
   if (sql.d.checks === 'alter') for (const c of e.checks ?? []) out.push(addCheckSql(sql, e, c.name, c.expression)! + ';');
   for (const ix of e.indexes) {
     const stmt = createIndexSql(sql, e, indexInfo(e, ix));

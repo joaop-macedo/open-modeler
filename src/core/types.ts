@@ -1,5 +1,5 @@
 export type Id = string;
-export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake' | 'bigquery' | 'redshift' | 'databricks' | 'synapse';
+export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake' | 'bigquery' | 'redshift' | 'databricks' | 'synapse' | 'fabric' | 'teradata' | 'db2' | 'hana';
 export type ModelKind = 'conceptual' | 'logical' | 'physical';
 export const KIND_LABEL: Record<ModelKind, string> = { conceptual: 'Conceptual', logical: 'Logical', physical: 'Physical' };
 
@@ -27,7 +27,7 @@ export type RelType = 'identifying' | 'non-identifying' | 'many-to-many';
 export type Cardinality = 'zero-or-more' | 'one-or-more' | 'zero-or-one' | 'exactly-one';
 export type RefAction = 'NO ACTION' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT';
 
-export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake', 'bigquery', 'redshift', 'databricks', 'synapse'];
+export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake', 'bigquery', 'redshift', 'databricks', 'synapse', 'fabric', 'teradata', 'db2', 'hana'];
 export const PLATFORM_LABEL: Record<Platform, string> = {
   sqlserver: 'Microsoft SQL Server',
   postgres: 'PostgreSQL',
@@ -38,6 +38,10 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
   redshift: 'Amazon Redshift',
   databricks: 'Databricks (Delta Lake)',
   synapse: 'Azure Synapse (dedicated SQL pool)',
+  fabric: 'Microsoft Fabric Warehouse',
+  teradata: 'Teradata',
+  db2: 'IBM Db2 (LUW)',
+  hana: 'SAP HANA',
 };
 export const REF_ACTIONS: RefAction[] = ['NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT', 'RESTRICT'];
 export const CARDINALITIES: Cardinality[] = ['zero-or-more', 'one-or-more', 'zero-or-one', 'exactly-one'];
@@ -62,7 +66,24 @@ export interface Attribute {
   tags?: string[];
   /** Bound business glossary term. */
   termId?: Id;
+  /** How the value is protected when shown or copied (hash, partial, redact, tokenise...). */
+  masking?: string;
+  /** User-defined properties. */
+  props?: Record<string, string>;
 }
+
+/** Index access method or organisation, beyond the platform's default B-tree. */
+export type IndexKind = 'clustered' | 'columnstore' | 'hash' | 'gin' | 'gist' | 'brin' | 'bitmap' | 'fulltext';
+export const INDEX_KINDS: { id: IndexKind; label: string }[] = [
+  { id: 'clustered', label: 'Clustered' },
+  { id: 'columnstore', label: 'Columnstore' },
+  { id: 'hash', label: 'Hash' },
+  { id: 'gin', label: 'GIN' },
+  { id: 'gist', label: 'GiST' },
+  { id: 'brin', label: 'BRIN' },
+  { id: 'bitmap', label: 'Bitmap' },
+  { id: 'fulltext', label: 'Full text' },
+];
 
 export interface CheckConstraint {
   id: Id;
@@ -76,6 +97,12 @@ export interface IndexDef {
   name: string;
   unique: boolean;
   attributeIds: Id[];
+  /** Undefined = the platform default (B-tree). */
+  kind?: IndexKind;
+  /** Filter predicate of a partial (filtered) index, without the WHERE keyword. */
+  where?: string;
+  /** Non-key columns stored in the index (INCLUDE). */
+  includeIds?: Id[];
 }
 
 export interface Entity {
@@ -100,6 +127,12 @@ export interface Entity {
   steward?: string;
   /** Physical only: text placed after the column list (partitioning, clustering, tablespace...). */
   storage?: string;
+  /** Slowly changing dimension type applied to this entity. */
+  scd?: 1 | 2;
+  /** Retention policy, free text ("7 years", "until account closure"). */
+  retention?: string;
+  /** User-defined properties. */
+  props?: Record<string, string>;
 }
 
 export interface FkPair {
@@ -159,6 +192,17 @@ export interface Point {
   y: number;
 }
 
+/** Free text box on a diagram. */
+export interface Annotation {
+  id: Id;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color?: string;
+}
+
 export interface Submodel {
   id: Id;
   name: string;
@@ -166,6 +210,9 @@ export interface Submodel {
   isMain: boolean;
   entityIds: Id[];
   positions: Record<Id, Point>;
+  notes?: Annotation[];
+  /** Manual routing: relationship id -> offset of the middle segment of its line, in diagram units. */
+  bends?: Record<Id, number>;
 }
 
 export interface DataModel {
@@ -218,6 +265,19 @@ export interface Mapping {
   /** Transformation rule or SQL expression. */
   expression?: string;
   notes?: string;
+  /** Entity-level detail: how the source is joined, which rows are taken, and what must hold afterwards. */
+  join?: string;
+  filter?: string;
+  assertion?: string;
+}
+
+/** A business process and what it does to the data: the rows of a CRUD matrix. */
+export interface BusinessProcess {
+  id: Id;
+  name: string;
+  description?: string;
+  /** ops is a subset of the letters C, R, U, D. */
+  usage: { modelId: Id; entityId: Id; ops: string }[];
 }
 
 export interface Domain {
@@ -230,6 +290,8 @@ export interface Domain {
   nullable: boolean;
   defaultValue?: string;
   definition?: string;
+  /** Reference values: the only values allowed. Becomes a CHECK ... IN (...) on physical columns. */
+  values?: string[];
 }
 
 export interface NamingStandards {
@@ -244,6 +306,8 @@ export interface NamingStandards {
   pkTemplate?: string;
   fkTemplate?: string;
   ixTemplate?: string;
+  /** Class words: when set, every logical attribute name must end with one of them. */
+  classWords?: string[];
 }
 
 export interface ModelDocument {
@@ -258,4 +322,5 @@ export interface ModelDocument {
   mappings: Mapping[];
   /** Validation rule overrides: rule id -> severity, or 'off'. */
   rules?: Record<string, 'error' | 'warning' | 'info' | 'off'>;
+  processes?: BusinessProcess[];
 }

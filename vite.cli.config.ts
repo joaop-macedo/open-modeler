@@ -7,6 +7,6 @@ export default defineConfig({
     target: 'node18',
     minify: false,
     lib: { entry: 'cli/modeler.ts', formats: ['es'], fileName: () => 'modeler.mjs' },
-    rollupOptions: { external: [/^node:/] },
+    rollupOptions: { external: [/^node:/, 'pg'] },
   },
 });

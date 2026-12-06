@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Order",
+  "type": "object",
+  "required": ["id", "customer", "lines"],
+  "properties": {
+    "id": { "type": "integer", "description": "Order number" },
+    "placedAt": { "type": "string", "format": "date-time" },
+    "status": { "enum": ["NEW", "SHIPPED"] },
+    "customer": { "$ref": "#/$defs/Customer" },
+    "lines": { "type": "array", "items": { "$ref": "#/$defs/Line" } }
+  },
+  "$defs": {
+    "Customer": { "type": "object", "required": ["customerId", "name"], "properties": { "customerId": { "type": "string", "format": "uuid" }, "name": { "type": "string", "maxLength": 80 } } },
+    "Line": { "type": "object", "required": ["sku", "qty"], "properties": { "sku": { "type": "string", "maxLength": 20 }, "qty": { "type": "integer" } } }
+  }
+}

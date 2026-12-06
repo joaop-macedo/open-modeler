@@ -14,7 +14,9 @@ function cannotExpress(platform: Platform, op: DiffOp): boolean {
   if (op.kind === 'addIndex') return d.indexes === 'none' ? !op.index.unique || d.uniqueConstraint === null : false;
   if (op.kind === 'addFK') return d.fk === 'none';
   if (op.kind === 'addCheck') return d.checks === 'none';
-  if (op.kind === 'alterColumn') return d.identity === null && op.changes.length === 1 && op.changes[0] === 'identity';
+  if (op.kind === 'alterColumn') {
+    return op.changes.every((ch) => (ch === 'identity' && d.identity === null) || (ch === 'default' && d.defaults === false));
+  }
   return false;
 }
 import { parseDocument, serializeDocument } from '../src/core/io';
@@ -324,7 +326,7 @@ describe('compare, alter script and merge', () => {
       const alter = opsToSql(ops, platform);
       save(`alter_${platform}.sql`, alter);
       expect(alter).toContain('CREATE TABLE SUPPLIER_PRODUCT');
-      expect(alter).toMatch(/ALTER TABLE SUPPLIER DROP COLUMN LEGACY_CODE/);
+      expect(alter).toMatch(/ALTER TABLE SUPPLIER DROP (COLUMN )?\(?LEGACY_CODE/);
       // merging the differences into the target makes the two models equal
       applyOps(target, ops);
       expect(compareModels(phys, target).map(describeOp)).toEqual([]);

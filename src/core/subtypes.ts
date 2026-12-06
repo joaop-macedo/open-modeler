@@ -127,7 +127,10 @@ export function applySubtypeStrategy(model: DataModel, strategy: SubtypeStrategy
             for (const p of x.pairs) p.childAttrId = toParent.get(p.childAttrId) ?? p.childAttrId;
           }
         }
-        for (const ix of sub.indexes) sup.indexes.push({ ...ix, unique: false, attributeIds: ix.attributeIds.map((x) => toParent.get(x) ?? x) });
+        for (const ix of sub.indexes) sup.indexes.push({
+          ...ix, unique: false, attributeIds: ix.attributeIds.map((x) => toParent.get(x) ?? x),
+          ...(ix.includeIds ? { includeIds: ix.includeIds.map((x) => toParent.get(x) ?? x) } : {}),
+        });
         model.relationships = model.relationships.filter((x) => x.id !== r.id);
         removeEntity(sub.id);
       }

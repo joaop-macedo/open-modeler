@@ -1,6 +1,7 @@
-import type { DataModel, Entity, Id, Relationship } from './types';
+import type { DataModel, Entity, Id, NamingStandards, Relationship } from './types';
 import { LOGICAL_TYPES } from './datatypes';
-import { DIALECT, isReserved, NAME_LIMIT } from './ddl';
+import { DIALECT, effectiveIndex, indexInfo, isReserved, NAME_LIMIT } from './ddl';
+import { splitWords } from './naming';
 import { uid, uniqueName } from './util';
 
 export type Severity = 'error' | 'warning' | 'info';
@@ -60,13 +61,14 @@ export function applyFixes(model: DataModel, issues: Issue[]): number {
   return n;
 }
 
+const SENSITIVE_TAGS = new Set(['pii', 'sensitive pii', 'phi', 'pci']);
 const NEEDS_LENGTH = /^(VARCHAR2?|NVARCHAR2?|VARBINARY|RAW)$/;
 
 /**
  * Model validation: structural errors, platform limits, modeling hygiene and governance.
  * `overrides` changes the severity of a rule or switches it off (see ruleKey).
  */
-export function validateModel(model: DataModel, overrides: RuleOverrides = {}): Issue[] {
+export function validateModel(model: DataModel, overrides: RuleOverrides = {}, naming?: NamingStandards): Issue[] {
   const issues: Issue[] = [];
   const add = (severity: Severity, message: string, entityId?: Id, relId?: Id) =>
     issues.push({ severity, message, entityId, relId, rule: '' });
@@ -135,6 +137,8 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}): 
       if (a.identity && !a.isPK) add('warning', `"${e.name}.${a.name}" is an identity ${col} outside the primary key.`, e.id);
       if (a.identity && platform && DIALECT[platform].identity === null) add('warning', `"${e.name}.${a.name}" is an identity column, which ${platform} does not have.`, e.id);
       if (a.identity && platform === 'databricks' && a.dataType.toUpperCase() !== 'BIGINT') add('error', `"${e.name}.${a.name}": Delta identity columns must be BIGINT.`, e.id);
+      if (a.identity && platform === 'fabric' && a.dataType.toUpperCase() !== 'BIGINT') add('error', `"${e.name}.${a.name}": Fabric Warehouse identity columns must be BIGINT.`, e.id);
+      if (a.defaultValue && platform && DIALECT[platform].defaults === false) add('warning', `"${e.name}.${a.name}" has a default, which ${platform} does not support; it is left out of the DDL.`, e.id);
       if (a.scale !== undefined && a.length !== undefined && a.length >= 0 && a.scale > a.length) {
         add('error', `"${e.name}.${a.name}" has scale ${a.scale} greater than precision ${a.length}.`, e.id);
       }
@@ -144,6 +148,32 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}): 
       if (ixNames.has(ix.name.toLowerCase())) add('error', `"${e.name}" has duplicate index name "${ix.name}".`, e.id);
       ixNames.add(ix.name.toLowerCase());
       if (!ix.attributeIds.length) add('error', `Index "${ix.name}" on "${e.name}" has no ${col}s.`, e.id);
+      if (physical && platform && DIALECT[platform].indexes !== 'none') {
+        const asked = indexInfo(e, ix);
+        const real = effectiveIndex(platform, asked);
+        if (asked.kind && !real.kind) add('warning', `Index "${ix.name}" on "${e.name}": ${asked.kind} indexes are not available on ${platform}; a regular index is created.`, e.id);
+        if (asked.unique && !real.unique) add('warning', `Index "${ix.name}" on "${e.name}": a ${asked.kind} index cannot be unique; UNIQUE is left out.`, e.id);
+        if (asked.where && !real.where) add('warning', `Index "${ix.name}" on "${e.name}": the filter is not supported here and is left out; the index covers every row.`, e.id);
+        if (asked.include && !real.include) add('info', `Index "${ix.name}" on "${e.name}": included columns are not supported here and are left out.`, e.id);
+      }
+    }
+    // Repeating groups: Phone 1, Phone 2, Phone 3... belong in a child entity (first normal form).
+    const stems = new Map<string, string[]>();
+    for (const a of e.attributes) {
+      const m = /^(.*?[^\d\s_])[\s_]?(\d+)$/.exec(a.name.trim());
+      if (m) stems.set(m[1].toLowerCase(), [...(stems.get(m[1].toLowerCase()) ?? []), a.name]);
+    }
+    for (const group of stems.values()) {
+      if (group.length >= 2) add('warning', `"${e.name}" has a repeating group: ${group.join(', ')} (first normal form).`, e.id);
+    }
+    for (const a of e.attributes) {
+      if (!physical && naming?.classWords?.length) {
+        const words = splitWords(a.name);
+        const last = (words[words.length - 1] ?? '').toLowerCase();
+        if (!naming.classWords.some((w) => w.toLowerCase() === last)) add('info', `"${e.name}.${a.name}" does not end with a class word.`, e.id);
+      }
+      const sensitive = (a.tags ?? []).find((t) => SENSITIVE_TAGS.has(t.toLowerCase()));
+      if (sensitive && !a.masking?.trim()) add('info', `"${e.name}.${a.name}" is classified ${sensitive} but has no masking rule.`, e.id);
     }
   }
 

@@ -1,8 +1,8 @@
 import type { Attribute, DataModel, Entity, Id, Platform, Relationship } from './types';
 import { convertType, formatType, sameType } from './datatypes';
 import {
-  addCheckSql, addFkSql, columnDef, createIndexSql, createTable, createViewSql, dropTableSql, dropViewSql, fkInfo,
-  indexInfo, pkName, Script, Sql, viewBody, type FkInfo, type IndexInfo, type Named,
+  addCheckSql, addFkSql, addPkSql, columnDef, createIndexSql, createTable, createViewSql, dropTableSql, dropViewSql, fkInfo,
+  effectiveIndex, indexInfo, mentions, pkName, Script, Sql, viewBody, viewOrder, type FkInfo, type IndexInfo, type Named,
 } from './ddl';
 import { deleteEntities, mainSubmodel, syncForeignKeys } from './model';
 import { clone, lc, uid, uniqueName } from './util';
@@ -56,7 +56,7 @@ export function describeOp(op: DiffOp): string {
       return `${op.table.name}.${op.from.name}: ${parts.join('; ')}`;
     }
     case 'changePK': return `${op.table.name}: primary key (${op.from.join(', ') || 'none'}) -> (${op.to.join(', ') || 'none'})`;
-    case 'addIndex': return `${op.table.name}: add ${op.index.unique ? 'unique ' : ''}index ${op.index.name} (${op.index.cols.join(', ')})`;
+    case 'addIndex': return `${op.table.name}: add ${op.index.unique ? 'unique ' : ''}${op.index.kind ? op.index.kind + ' ' : ''}index ${op.index.name} (${op.index.cols.join(', ')})${op.index.where ? ' where ' + op.index.where : ''}`;
     case 'dropIndex': return `${op.table.name}: drop index ${op.index.name} (${op.index.cols.join(', ')})`;
     case 'addFK': return `${op.fk.child.name}: add foreign key ${op.fk.name} (${op.fk.childCols.join(', ')}) -> ${op.fk.parent.name}`;
     case 'dropFK': return `${op.fk.child.name}: drop foreign key ${op.fk.name} (${op.fk.childCols.join(', ')}) -> ${op.fk.parent.name}`;
@@ -104,10 +104,30 @@ function matchUp<T extends Linked>(src: T[], tgt: T[]): { pairs: [T, T, boolean]
   return { pairs, onlySrc, onlyTgt: tgt.filter((t) => !used.has(t)) };
 }
 
-const squash = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase();
+/**
+ * Normal form of an expression for comparison. Database servers hand SQL back rewritten:
+ * extra parentheses, explicit casts, LIKE as ~~, other spacing and case. Those are removed so
+ * that a model can be compared with a live catalog; operator precedence is not analysed.
+ */
+const squash = (text: string): string =>
+  text
+    .replace(/::\s*(character varying|double precision|bit varying|time(stamp)? with(out)? time zone|"?[a-z_][a-z0-9_]*"?)(\(\d+(,\s*\d+)?\))?(\[\])?/gi, '')
+    .replace(/!~~/g, ' not like ')
+    .replace(/~~/g, ' like ')
+    .replace(/[\s()]+/g, '')
+    .replace(/;+$/, '')
+    .toLowerCase()
+    // PostgreSQL stores IN lists as = ANY (ARRAY[...]) and NOT IN as <> ALL (ARRAY[...]).
+    .replace(/=anyarray\[([^\]]*)\]/g, 'in$1')
+    .replace(/<>allarray\[([^\]]*)\]/g, 'notin$1');
+const sameDefault = (a?: string, b?: string): boolean => squash(a ?? '') === squash(b ?? '');
 const fkSig = (fk: FkInfo): string =>
   lc(`${fk.child.name}(${fk.childCols.join(',')})>${fk.parent.name}(${fk.parentCols.join(',')})`);
-const ixSig = (ix: IndexInfo): string => lc(`${ix.unique ? 'u' : 'i'}(${ix.cols.join(',')})`);
+/** Identity of an index for comparison. With a platform, only what that platform can create counts. */
+const ixSig = (index: IndexInfo, platform?: Platform): string => {
+  const ix = platform ? effectiveIndex(platform, index) : index;
+  return lc(`${ix.unique ? 'u' : 'i'}${ix.kind ?? ''}(${ix.cols.join(',')})[${[...(ix.include ?? [])].sort().join(',')}]`) + squash(ix.where ?? '');
+};
 
 /**
  * Compares two models and returns the operations that turn `target` into `source`.
@@ -122,8 +142,14 @@ export function compareModels(source: DataModel, target: DataModel, rename: (nam
   const eName = new Map<Id, string>(); // source entity id -> name on the target side
   const aName = new Map<Id, string>(); // source attribute id -> name on the target side
 
+  // Equal when either side converts into the other, or both mean the same logical type
+  // (catalogs report synonyms: character varying / varchar, numeric / decimal, int4 / integer).
+  const logicalKey = (a: Attribute, p: Platform | undefined) => {
+    const l = convertType(a, p, undefined);
+    return `${l.dataType.toUpperCase().replace(/^NUMERIC$/, 'DECIMAL')}|${l.length ?? ''}|${l.length === undefined ? '' : (l.scale ?? 0)}`;
+  };
   const typeEqual = (s: Attribute, t: Attribute): boolean =>
-    sameType(convertType(s, sp, tp), t) || sameType(convertType(t, tp, sp), s);
+    sameType(convertType(s, sp, tp), t) || sameType(convertType(t, tp, sp), s) || logicalKey(s, sp) === logicalKey(t, tp);
   const project = (s: Attribute, name: string): Attribute => {
     const type = convertType(s, sp, tp);
     return { ...s, name, dataType: type.dataType, length: type.length, scale: type.scale, identity: tp ? s.identity : undefined };
@@ -179,7 +205,7 @@ export function compareModels(source: DataModel, target: DataModel, rename: (nam
       const changes: ('type' | 'null' | 'default' | 'identity')[] = [];
       if (!typeEqual(sa, ta)) changes.push('type');
       if (sa.nullable !== ta.nullable) changes.push('null');
-      if ((sa.defaultValue ?? '').trim() !== (ta.defaultValue ?? '').trim()) changes.push('default');
+      if (!sameDefault(sa.defaultValue, ta.defaultValue)) changes.push('default');
       if (bothPhysical && !!sa.identity !== !!ta.identity) changes.push('identity');
       if (changes.length) {
         const to = project(sa, colName);
@@ -205,10 +231,11 @@ export function compareModels(source: DataModel, target: DataModel, rename: (nam
       ...indexInfo(t, ix),
       cols: ix.attributeIds.map((id) => tgtColNow.get(id)).filter((n): n is string => !!n),
     }));
-    const tgtSigs = new Set(tgtIx.map(ixSig));
-    const srcSigs = new Set(srcIx.map(ixSig));
-    for (const ix of srcIx) if (ix.cols.length && !tgtSigs.has(ixSig(ix))) ops.push({ kind: 'addIndex', table: after, index: ix });
-    for (const ix of tgtIx) if (ix.cols.length && !srcSigs.has(ixSig(ix))) ops.push({ kind: 'dropIndex', table: after, index: ix });
+    const tgtSigs = new Set(tgtIx.map((ix) => ixSig(ix, tp)));
+    const srcSigs = new Set(srcIx.map((ix) => ixSig(ix, tp)));
+    // The step describes what the database will really get: options the platform lacks are dropped.
+    for (const ix of srcIx) if (ix.cols.length && !tgtSigs.has(ixSig(ix, tp))) ops.push({ kind: 'addIndex', table: after, index: tp ? effectiveIndex(tp, ix) : ix });
+    for (const ix of tgtIx) if (ix.cols.length && !srcSigs.has(ixSig(ix, tp))) ops.push({ kind: 'dropIndex', table: after, index: ix });
     // Check constraints, matched by expression (names are often system-generated).
     const srcChecks = new Set((s.checks ?? []).map((c) => squash(c.expression)));
     const tgtChecks = new Set((t.checks ?? []).map((c) => squash(c.expression)));
@@ -220,9 +247,54 @@ export function compareModels(source: DataModel, target: DataModel, rename: (nam
   const views = matchUp(source.entities.filter((e) => e.kind === 'view'), target.entities.filter((e) => e.kind === 'view'));
   for (const v of views.onlySrc) ops.push({ kind: 'addView', view: v });
   for (const v of views.onlyTgt) ops.push({ kind: 'dropView', table: { schema: v.schema, name: v.name } });
+  const replaced = new Set<Entity>();
   for (const [sv, tv] of views.pairs) {
-    if (squash(viewBody(sv)) !== squash(viewBody(tv))) ops.push({ kind: 'replaceView', view: { ...sv, name: tv.name, schema: tv.schema } });
+    if (squash(viewBody(sv)) !== squash(viewBody(tv))) {
+      ops.push({ kind: 'replaceView', view: { ...sv, name: tv.name, schema: tv.schema } });
+      replaced.add(tv);
+    }
   }
+  if (tp === 'postgres' || tp === 'redshift') {
+    // These engines refuse to change or drop a column, or drop a table or view, that a view
+    // selects from. Such views are dropped first and created again at the end.
+    const touched = new Set<string>();
+    for (const op of ops) {
+      if ((op.kind === 'alterColumn' && op.changes.includes('type')) || op.kind === 'dropColumn' || op.kind === 'dropTable') touched.add(op.table.name);
+      if (op.kind === 'renameTable') touched.add(op.table.name);
+    }
+    for (const op of ops) if (op.kind === 'renameTable' && touched.has(op.newName)) touched.add(op.table.name);
+    const recreate = new Set<Entity>();
+    for (const [, tv] of views.pairs) if ([...touched].some((n) => mentions(viewBody(tv), n))) recreate.add(tv);
+    for (let grew = true; grew; ) {
+      grew = false;
+      const changing = [...recreate, ...replaced, ...views.onlyTgt];
+      for (const [, tv] of views.pairs) {
+        if (recreate.has(tv)) continue;
+        // it selects from a view that is going away, or a view being recreated selects from it
+        const dependsOnChanging = changing.some((v) => v !== tv && mentions(viewBody(tv), v.name));
+        const replacedUnderDependents = replaced.has(tv) && [...recreate].some((v) => mentions(viewBody(v), tv.name));
+        if (dependsOnChanging || replacedUnderDependents) {
+          recreate.add(tv);
+          grew = true;
+        }
+      }
+    }
+    for (const [sv, tv] of views.pairs) {
+      if (!recreate.has(tv)) continue;
+      const i = ops.findIndex((op) => op.kind === 'replaceView' && op.view.id === sv.id);
+      if (i >= 0) ops.splice(i, 1);
+      ops.push({ kind: 'dropView', table: { schema: tv.schema, name: tv.name } });
+      ops.push({ kind: 'addView', view: { ...sv, name: tv.name, schema: tv.schema } });
+    }
+  }
+  // Views that select from other views: drop dependents first, create them last.
+  const tgtViewOrder = viewOrder(target.entities.filter((e) => e.kind === 'view')).map((v) => lc(v.name));
+  const srcViewOrder = viewOrder(source.entities.filter((e) => e.kind === 'view')).map((v) => v.id);
+  const dropViews = ops.filter((op) => op.kind === 'dropView').sort((a, b) => tgtViewOrder.indexOf(lc(b.table.name)) - tgtViewOrder.indexOf(lc(a.table.name)));
+  const addViews = ops.filter((op) => op.kind === 'addView').sort((a, b) => srcViewOrder.indexOf(a.view.id) - srcViewOrder.indexOf(b.view.id));
+  const others = ops.filter((op) => op.kind !== 'dropView' && op.kind !== 'addView');
+  ops.length = 0;
+  ops.push(...others, ...dropViews, ...addViews);
 
   // Foreign keys, compared by signature in target-side names.
   const projectFk = (r: Relationship): FkInfo | null => {
@@ -289,6 +361,22 @@ function alterColumnSql(sql: Sql, op: Extract<DiffOp, { kind: 'alterColumn' }>, 
   const where = `${op.table.name}.${op.to.name}`;
   if (has('identity')) script.comment(`${where}: identity change must be applied manually (column rebuild).`);
   switch (p) {
+    case 'fabric':
+      script.comment(`${where}: Fabric Warehouse supports ALTER COLUMN only in preview; rebuild the table (CTAS) to change ${op.changes.join(', ')}.`);
+      break;
+    case 'teradata':
+      if (has('type')) script.add(`ALTER TABLE ${t} ADD ${c} ${type}`);
+      if (has('null')) script.add(`ALTER TABLE ${t} ADD ${c} ${nullSql}`);
+      if (has('default')) script.add(`ALTER TABLE ${t} ADD ${c} DEFAULT ${op.to.defaultValue ?? 'NULL'}`);
+      break;
+    case 'db2':
+      if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DATA TYPE ${type}`);
+      if (has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
+      if (has('default')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : 'DROP DEFAULT'}`);
+      break;
+    case 'hana':
+      script.add(`ALTER TABLE ${t} ALTER (${c} ${type}${op.to.defaultValue ? ` DEFAULT ${op.to.defaultValue}` : ''} ${nullSql})`);
+      break;
     case 'sqlserver':
     case 'synapse':
       if (has('type') || has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${type} ${nullSql}`);
@@ -344,7 +432,7 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
   const script = new Script(platform);
   const p = platform;
   const d = sql.d;
-  const tsql = p === 'sqlserver' || p === 'synapse';
+  const tsql = p === 'sqlserver' || p === 'synapse' || p === 'fabric';
   const dotted = (n: Named) => `${n.schema ? n.schema + '.' : ''}${n.name}`;
   script.comment(`Alter script (${platform}), ${ops.length} change(s). Review before running.`);
   for (const op of sortOps(ops)) {
@@ -359,7 +447,7 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
         break;
       case 'dropIndex':
         if (d.indexes === 'full' || (d.indexes === 'non-unique' && !op.index.unique)) {
-          if (tsql || p === 'mysql') script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
+          if (tsql || p === 'mysql' || p === 'teradata') script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
           else script.add(`DROP INDEX ${op.table.schema ? sql.q(op.table.schema) + '.' : ''}${sql.q(op.index.name)}`);
         } else if (op.index.unique && d.uniqueConstraint !== null) {
           script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.index.name)}`);
@@ -374,13 +462,16 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
         script.add(dropTableSql(sql, op.table));
         break;
       case 'renameTable':
-        if (p === 'sqlserver') script.add(`EXEC sp_rename ${sql.str(dotted(op.table))}, ${sql.str(op.newName)}`);
+        if (p === 'sqlserver' || p === 'fabric') script.add(`EXEC sp_rename ${sql.str(dotted(op.table))}, ${sql.str(op.newName)}`);
+        else if (p === 'teradata' || p === 'db2' || p === 'hana') script.add(`RENAME TABLE ${sql.qn(op.table)} TO ${sql.q(op.newName)}`);
         else if (p === 'synapse') script.add(`RENAME OBJECT ${sql.qn(op.table)} TO ${sql.q(op.newName)}`);
         else if (p === 'mysql') script.add(`RENAME TABLE ${sql.qn(op.table)} TO ${sql.qn({ schema: op.table.schema, name: op.newName })}`);
         else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME TO ${sql.q(op.newName)}`);
         break;
       case 'renameColumn':
         if (tsql) script.add(`EXEC sp_rename ${sql.str(`${dotted(op.table)}.${op.column}`)}, ${sql.str(op.newName)}, N'COLUMN'`);
+        else if (p === 'teradata') script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME ${sql.q(op.column)} TO ${sql.q(op.newName)}`);
+        else if (p === 'hana') script.add(`RENAME COLUMN ${sql.qn(op.table)}.${sql.q(op.column)} TO ${sql.q(op.newName)}`);
         else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME COLUMN ${sql.q(op.column)} TO ${sql.q(op.newName)}`);
         break;
       case 'addTable':
@@ -389,12 +480,16 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
           break;
         }
         script.add(createTable(sql, op.entity));
+        if (d.pkByAlter && op.entity.attributes.some((a) => a.isPK)) script.add(addPkSql(sql, op.entity));
         if (d.checks === 'alter') for (const c of op.entity.checks ?? []) script.add(addCheckSql(sql, op.entity, c.name, c.expression)!);
         break;
       case 'addColumn': {
         const def = columnDef(sql, op.column);
-        if (tsql) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
-        else if (p === 'oracle') script.add(`ALTER TABLE ${sql.qn(op.table)} ADD (${def})`);
+        if (!op.column.nullable && !op.column.defaultValue && !op.column.identity) {
+          script.comment(`${op.table.name}.${op.column.name} is NOT NULL without a default: the next statement fails if the table has rows.`);
+        }
+        if (tsql || p === 'teradata') script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
+        else if (p === 'oracle' || p === 'hana') script.add(`ALTER TABLE ${sql.qn(op.table)} ADD (${def})`);
         else script.add(`ALTER TABLE ${sql.qn(op.table)} ADD COLUMN ${def}`);
         break;
       }
@@ -403,13 +498,15 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
         break;
       case 'changePK':
         if (op.from.length) {
-          if (['mysql', 'oracle', 'snowflake', 'bigquery', 'databricks'].includes(p)) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
+          if (['mysql', 'oracle', 'snowflake', 'bigquery', 'databricks', 'db2', 'hana'].includes(p)) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
           else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.pkName)}`);
         }
         if (op.to.length) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${d.pk(sql.q(`PK_${op.table.name}`), sql.cols(op.to))}`);
         break;
       case 'dropColumn':
-        script.add(`ALTER TABLE ${sql.qn(op.table)} DROP COLUMN ${sql.q(op.column)}`);
+        if (p === 'teradata') script.add(`ALTER TABLE ${sql.qn(op.table)} DROP ${sql.q(op.column)}`);
+        else if (p === 'hana') script.add(`ALTER TABLE ${sql.qn(op.table)} DROP (${sql.q(op.column)})`);
+        else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP COLUMN ${sql.q(op.column)}`);
         break;
       case 'addIndex': {
         const stmt = createIndexSql(sql, op.table, op.index);
@@ -550,7 +647,10 @@ export function applyOps(target: DataModel, ops: DiffOp[]): void {
           const inUse = target.relationships.some((r) => r.childId === e.id && r.pairs.some((p) => p.childAttrId === a.id));
           if (!inUse) {
             e.attributes = e.attributes.filter((x) => x.id !== a.id);
-            for (const ix of e.indexes) ix.attributeIds = ix.attributeIds.filter((x) => x !== a.id);
+            for (const ix of e.indexes) {
+              ix.attributeIds = ix.attributeIds.filter((x) => x !== a.id);
+              if (ix.includeIds) ix.includeIds = ix.includeIds.filter((x) => x !== a.id);
+            }
             e.indexes = e.indexes.filter((ix) => ix.attributeIds.length > 0);
           }
         }
@@ -566,6 +666,9 @@ export function applyOps(target: DataModel, ops: DiffOp[]): void {
               name: uniqueName(op.index.name, e.indexes.map((x) => x.name), '_'),
               unique: op.index.unique,
               attributeIds: ids as Id[],
+              kind: op.index.kind,
+              where: op.index.where,
+              includeIds: op.index.include?.map((c) => attr(e, c)?.id).filter((x): x is Id => !!x),
             });
           }
         }

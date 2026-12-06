@@ -23,7 +23,10 @@ export function dictionaryCsv(doc: ModelDocument): string {
   const rows: (string | number | boolean | undefined)[][] = [[
     'Model', 'Model type', 'Platform', 'Entity', 'Role', 'Attribute', 'Data type', 'Nullable', 'Primary key',
     'Foreign key', 'Default', 'Domain', 'Classification', 'Business term', 'Owner', 'Steward', 'Entity definition', 'Attribute definition',
+    'Masking', 'Retention', 'Properties',
   ]];
+  const props = (...maps: (Record<string, string> | undefined)[]) =>
+    maps.flatMap((m) => Object.entries(m ?? {}).map(([k, v]) => `${k}=${v}`)).join('; ');
   const domain = new Map(doc.domains.map((d) => [d.id, d.name]));
   const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
   for (const m of doc.models) {
@@ -32,12 +35,13 @@ export function dictionaryCsv(doc: ModelDocument): string {
     for (const e of m.entities) {
       const head = [m.name, KIND_LABEL[m.kind], m.platform ?? '', e.schema ? `${e.schema}.${e.name}` : e.name, e.role ?? ''];
       const tail = [e.owner ?? '', e.steward ?? '', e.definition ?? ''];
-      if (!e.attributes.length) rows.push([...head, '', '', '', '', '', '', '', (e.tags ?? []).join('; '), term.get(e.termId ?? '') ?? '', ...tail, '']);
+      if (!e.attributes.length) rows.push([...head, '', '', '', '', '', '', '', (e.tags ?? []).join('; '), term.get(e.termId ?? '') ?? '', ...tail, '', '', e.retention ?? '', props(e.props)]);
       for (const a of e.attributes) {
         rows.push([
           ...head, a.name, formatType(a), a.nullable ? 'Y' : 'N', a.isPK ? 'Y' : '', fk.has(a.id) ? 'Y' : '', a.defaultValue ?? '',
           domain.get(a.domainId ?? '') ?? '', [...(e.tags ?? []), ...(a.tags ?? [])].join('; '),
           term.get(a.termId ?? e.termId ?? '') ?? '', ...tail, a.definition ?? '',
+          a.masking ?? '', e.retention ?? '', props(e.props, a.props),
         ]);
       }
     }
@@ -49,7 +53,7 @@ export function dictionaryCsv(doc: ModelDocument): string {
 export function stmCsv(doc: ModelDocument): string {
   const rows: (string | undefined)[][] = [[
     'Target model', 'Target entity', 'Target attribute', 'Target data type', 'Source model', 'Source entity',
-    'Source attribute', 'Source data type', 'Transformation', 'Notes',
+    'Source attribute', 'Source data type', 'Transformation', 'Notes', 'Join', 'Filter', 'Assertion',
   ]];
   const find = (modelId: string, entityId: string, attrId?: string) => {
     const model = doc.models.find((m) => m.id === modelId);
@@ -61,7 +65,7 @@ export function stmCsv(doc: ModelDocument): string {
     rows.push([
       ...find(mp.targetModelId, mp.targetEntityId, mp.targetAttrId),
       ...find(mp.sourceModelId, mp.sourceEntityId, mp.sourceAttrId),
-      mp.expression ?? '', mp.notes ?? '',
+      mp.expression ?? '', mp.notes ?? '', mp.join ?? '', mp.filter ?? '', mp.assertion ?? '',
     ]);
   }
   return csv(rows);

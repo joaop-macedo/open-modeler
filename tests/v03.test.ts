@@ -251,7 +251,8 @@ GO`;
     expect(proc.name).toBe('usp_touch');
     expect(proc.sql).toContain('UPDATE dbo.t SET id = id WHERE id = @id;\nEND');
     expect(r.model.objects!.map((o) => o.kind).sort()).toEqual(['procedure', 'sequence']);
-    const ora = importSql('CREATE TABLE t (id NUMBER(10) PRIMARY KEY);\nCREATE PROCEDURE p AS BEGIN NULL; END;\n/', 'oracle');
+    // Without a terminator line the end of the body is unknown: reported, not guessed.
+    const ora = importSql('CREATE TABLE t (id NUMBER(10) PRIMARY KEY);\nCREATE PROCEDURE p AS BEGIN NULL; END;\n', 'oracle');
     expect(ora.model.objects).toBeUndefined();
     expect(ora.warnings.join(' ')).toMatch(/procedure p was not imported/);
     expect(ora.tables).toBe(1);

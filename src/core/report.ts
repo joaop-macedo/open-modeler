@@ -22,6 +22,11 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
     '.muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}',
     'code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}',
     '.tag{border:1px solid;border-left-width:5px;border-radius:3px;padding:0 4px;font-size:12px;white-space:nowrap}',
+    // Printing (and "Save as PDF"): one model per page run, table headers repeated, rows kept whole.
+    '@page{size:A4;margin:14mm}',
+    '@media print{body{margin:0;max-width:none;font-size:11px}nav{display:none}h2{break-before:page}h2:first-of-type{break-before:auto}',
+    'h3{break-after:avoid}thead{display:table-header-group}tr{break-inside:avoid}.diagram{overflow:visible;border:0;padding:0}',
+    '.diagram svg{max-width:100%;height:auto}th{background:#f1f5f9 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}',
     '</style></head><body>',
     `<h1>${h(doc.name)}</h1><p class="muted">Data dictionary report &middot; ${doc.models.length} model(s)</p>`,
     '<nav>',
@@ -49,6 +54,9 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
         e.steward ? `Steward: ${h(e.steward)}` : '',
         e.termId && term.has(e.termId) ? `Business term: ${h(term.get(e.termId)!)}` : '',
         e.tags?.length ? `Classification: ${tagHtml(e.tags)}` : '',
+        e.retention ? `Retention: ${h(e.retention)}` : '',
+        e.scd ? `SCD type ${e.scd}` : '',
+        ...Object.entries(e.props ?? {}).map(([k, v]) => `${h(k)}: ${h(v)}`),
       ].filter(Boolean);
       if (facts.length) out.push(`<p class="muted">${facts.join(' &middot; ')}</p>`);
       if (e.note) out.push(`<p class="muted">${h(e.note)}</p>`);
@@ -56,12 +64,12 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
         out.push(`<pre><code>${h(e.viewSql ?? '')}</code></pre>`);
         continue;
       }
-      out.push('<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Classification</th><th>Definition</th></tr>');
+      out.push('<table><thead><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Classification</th><th>Definition</th></tr></thead>');
       for (const a of e.attributes) {
         const key = [a.isPK ? 'PK' : '', fk.has(a.id) ? 'FK' : ''].filter(Boolean).join(', ');
         out.push(
           `<tr><td>${h(a.name)}</td><td><code>${h(formatType(a))}</code></td><td>${a.nullable ? 'Yes' : 'No'}</td>` +
-            `<td>${key}</td><td>${h(a.defaultValue ?? '')}</td><td>${tagHtml(a.tags)}</td>` +
+            `<td>${key}</td><td>${h(a.defaultValue ?? '')}</td><td>${tagHtml(a.tags)}${a.masking ? ` <span class="muted">mask: ${h(a.masking)}</span>` : ''}</td>` +
             `<td>${a.termId && term.has(a.termId) ? `<i>${h(term.get(a.termId)!)}</i>. ` : ''}${h(a.definition ?? '')}</td></tr>`,
         );
       }
@@ -72,10 +80,10 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
         out.push('</table>');
       }
       if (e.indexes.length) {
-        out.push('<table><tr><th>Index</th><th>Unique</th><th>Columns</th></tr>');
+        out.push('<table><tr><th>Index</th><th>Unique</th><th>Kind</th><th>Columns</th><th>Filter</th></tr>');
         for (const ix of e.indexes) {
           const cols = ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name ?? '?').join(', ');
-          out.push(`<tr><td>${h(ix.name)}</td><td>${ix.unique ? 'Yes' : 'No'}</td><td>${h(cols)}</td></tr>`);
+          out.push(`<tr><td>${h(ix.name)}</td><td>${ix.unique ? 'Yes' : 'No'}</td><td>${h(ix.kind ?? '')}</td><td>${h(cols)}</td><td><code>${h(ix.where ?? '')}</code></td></tr>`);
         }
         out.push('</table>');
       }
@@ -124,7 +132,8 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
       out.push(
         `<tr><td>${h(nodeLabel(doc, { modelId: mp.targetModelId, entityId: mp.targetEntityId }, mp.targetAttrId))}</td>` +
           `<td>${h(nodeLabel(doc, { modelId: mp.sourceModelId, entityId: mp.sourceEntityId }, mp.sourceAttrId))}</td>` +
-          `<td><code>${h(mp.expression ?? '')}</code></td><td>${h(mp.notes ?? '')}</td></tr>`,
+          `<td><code>${h(mp.expression ?? '')}</code>${mp.join ? `<br>Join: <code>${h(mp.join)}</code>` : ''}${mp.filter ? `<br>Filter: <code>${h(mp.filter)}</code>` : ''}</td>` +
+          `<td>${h(mp.notes ?? '')}${mp.assertion ? `<br>Assertion: <code>${h(mp.assertion)}</code>` : ''}</td></tr>`,
       );
     }
     out.push('</table>');

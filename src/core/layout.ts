@@ -391,10 +391,104 @@ export function layoutEntities(
   const edges = rels.map((r) => [r.parentId, r.childId] as [Id, Id]);
   if (style === 'circular') return circularLayout(nodes, edges);
   if (style === 'grid') return gridLayout(nodes);
+  if (style === 'force') return forceLayout(nodes, edges);
   return autoLayout(nodes, edges);
 }
 
-export type LayoutStyle = 'hierarchical' | 'circular' | 'grid';
+export type LayoutStyle = 'hierarchical' | 'circular' | 'grid' | 'force';
+
+/**
+ * Force-directed layout: related entities pull together, all entities push apart, then any
+ * remaining overlap is removed. Deterministic (no random start). Quadratic in the number of
+ * entities, so large diagrams fall back to the hierarchical layout.
+ */
+export function forceLayout(nodes: LayoutNode[], edges: [Id, Id][], origin: Point = { x: 40, y: 40 }): Record<Id, Point> {
+  const n = nodes.length;
+  if (n === 0) return {};
+  if (n > 400) return autoLayout(nodes, edges, origin);
+  const index = new Map(nodes.map((node, i) => [node.id, i]));
+  const links = edges
+    .map(([a, b]) => [index.get(a), index.get(b)] as [number | undefined, number | undefined])
+    .filter((e): e is [number, number] => e[0] !== undefined && e[1] !== undefined && e[0] !== e[1]);
+  const avg = nodes.reduce((sum, node) => sum + Math.max(node.w, node.h), 0) / n;
+  const k = avg + 110; // ideal distance between centres
+  const radius = (k * Math.max(2, n)) / (2 * Math.PI);
+  const x = nodes.map((_, i) => radius * Math.cos((2 * Math.PI * i) / n));
+  const y = nodes.map((_, i) => radius * Math.sin((2 * Math.PI * i) / n));
+  let temperature = radius / 2 + k;
+  const rounds = 220;
+  for (let round = 0; round < rounds; round++) {
+    const dx = new Array<number>(n).fill(0);
+    const dy = new Array<number>(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        let vx = x[i] - x[j];
+        let vy = y[i] - y[j];
+        let dist = Math.hypot(vx, vy);
+        if (dist < 0.01) {
+          vx = (i - j) * 0.01 + 0.01;
+          vy = 0.01;
+          dist = Math.hypot(vx, vy);
+        }
+        const force = (k * k) / dist;
+        dx[i] += (vx / dist) * force;
+        dy[i] += (vy / dist) * force;
+        dx[j] -= (vx / dist) * force;
+        dy[j] -= (vy / dist) * force;
+      }
+    }
+    for (const [a, b] of links) {
+      const vx = x[a] - x[b];
+      const vy = y[a] - y[b];
+      const dist = Math.max(0.01, Math.hypot(vx, vy));
+      const force = (dist * dist) / k;
+      dx[a] -= (vx / dist) * force;
+      dy[a] -= (vy / dist) * force;
+      dx[b] += (vx / dist) * force;
+      dy[b] += (vy / dist) * force;
+    }
+    for (let i = 0; i < n; i++) {
+      // A weak pull to the centre keeps unconnected groups from drifting away.
+      dx[i] -= x[i] * 0.02;
+      dy[i] -= y[i] * 0.02;
+      const len = Math.max(0.01, Math.hypot(dx[i], dy[i]));
+      const step = Math.min(len, temperature);
+      x[i] += (dx[i] / len) * step;
+      y[i] += (dy[i] / len) * step;
+    }
+    temperature *= 0.97;
+  }
+  // Boxes are not points: push overlapping pairs apart along the axis that needs the smaller move.
+  const gap = 40;
+  for (let pass = 0; pass < 200; pass++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const ox = (nodes[i].w + nodes[j].w) / 2 + gap - Math.abs(x[i] - x[j]);
+        const oy = (nodes[i].h + nodes[j].h) / 2 + gap - Math.abs(y[i] - y[j]);
+        if (ox <= 0 || oy <= 0) continue;
+        moved = true;
+        if (ox < oy) {
+          const s = x[i] <= x[j] ? -1 : 1;
+          x[i] += (s * ox) / 2;
+          x[j] -= (s * ox) / 2;
+        } else {
+          const s = y[i] <= y[j] ? -1 : 1;
+          y[i] += (s * oy) / 2;
+          y[j] -= (s * oy) / 2;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  const minX = Math.min(...nodes.map((node, i) => x[i] - node.w / 2));
+  const minY = Math.min(...nodes.map((node, i) => y[i] - node.h / 2));
+  const out: Record<Id, Point> = {};
+  nodes.forEach((node, i) => {
+    out[node.id] = { x: Math.round(x[i] - node.w / 2 - minX + origin.x), y: Math.round(y[i] - node.h / 2 - minY + origin.y) };
+  });
+  return out;
+}
 
 /** Entities on a circle, most connected first so related ones tend to sit together. */
 export function circularLayout(nodes: LayoutNode[], edges: [Id, Id][], origin: Point = { x: 40, y: 40 }): Record<Id, Point> {

@@ -1,0 +1,13 @@
+{
+  "metadata": { "adapter_type": "postgres", "project_name": "jaffle" },
+  "nodes": {
+    "model.j.customers": { "resource_type": "model", "name": "customers", "schema": "analytics", "depends_on": { "nodes": [] },
+      "columns": { "customer_id": { "name": "customer_id", "data_type": "integer" }, "first_name": { "name": "first_name", "data_type": "varchar(50)" } } },
+    "model.j.orders": { "resource_type": "model", "name": "orders", "schema": "analytics", "depends_on": { "nodes": ["model.j.customers"] },
+      "columns": { "order_id": { "name": "order_id", "data_type": "integer" }, "customer_id": { "name": "customer_id", "data_type": "integer" } } },
+    "test.j.u": { "resource_type": "test", "test_metadata": { "name": "unique", "kwargs": { "column_name": "customer_id" } }, "attached_node": "model.j.customers" },
+    "test.j.n": { "resource_type": "test", "test_metadata": { "name": "not_null", "kwargs": { "column_name": "customer_id" } }, "attached_node": "model.j.customers" },
+    "test.j.r": { "resource_type": "test", "test_metadata": { "name": "relationships", "kwargs": { "column_name": "customer_id", "to": "ref('customers')", "field": "customer_id" } }, "attached_node": "model.j.orders" }
+  },
+  "sources": {}
+}

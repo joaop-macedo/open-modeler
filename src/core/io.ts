@@ -1,9 +1,9 @@
 import type {
-  Attribute, Cardinality, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
+  Annotation, Attribute, BusinessProcess, Cardinality, IndexKind, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
   NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, SchemaObject, SchemaObjectKind,
   Submodel, SubtypeCluster, TagDef, Term,
 } from './types';
-import { CARDINALITIES, ENTITY_ROLES, NOTATIONS, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
+import { CARDINALITIES, ENTITY_ROLES, INDEX_KINDS, NOTATIONS, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
 import { DEFAULT_NAMING, defaultTags, syncForeignKeys } from './model';
 import { uid } from './util';
 
@@ -41,6 +41,22 @@ const tagList = (v: unknown): string[] | undefined => {
   return tags.length ? tags : undefined;
 };
 const COLOR = /^#[0-9a-fA-F]{6}$/;
+const coord = (v: unknown, min: number, max: number, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+/** User-defined properties: a flat string map, rebuilt key by key. */
+const propMap = (v: unknown): Record<string, string> | undefined => {
+  if (!isObj(v)) return undefined;
+  const out: Record<string, string> = {};
+  let n = 0;
+  for (const key of Object.keys(v).slice(0, 100)) {
+    const value = v[key];
+    const name = key.trim().slice(0, 64);
+    if (!name || FORBIDDEN_KEYS.has(name) || typeof value !== 'string') continue;
+    out[name] = value.slice(0, 4000);
+    n++;
+  }
+  return n ? out : undefined;
+};
 
 function parseAttribute(v: unknown): Attribute | null {
   if (!isObj(v)) return null;
@@ -60,6 +76,8 @@ function parseAttribute(v: unknown): Attribute | null {
     sourceId: optId(v.sourceId),
     tags: tagList(v.tags),
     termId: optId(v.termId),
+    masking: optStr(v.masking, 255),
+    props: propMap(v.props),
   };
 }
 
@@ -72,7 +90,14 @@ function parseEntity(v: unknown): Entity | null {
   for (const raw of arr(v.indexes, 1000)) {
     if (!isObj(raw)) continue;
     const attributeIds = arr(raw.attributeIds, 64).filter((x): x is string => typeof x === 'string' && attrIds.has(x));
-    if (attributeIds.length) indexes.push({ id: id(raw.id), name: str(raw.name, 255, 'IX'), unique: bool(raw.unique), attributeIds });
+    if (!attributeIds.length) continue;
+    const includeIds = arr(raw.includeIds, 64).filter((x): x is string => typeof x === 'string' && attrIds.has(x) && !attributeIds.includes(x));
+    indexes.push({
+      id: id(raw.id), name: str(raw.name, 255, 'IX'), unique: bool(raw.unique), attributeIds,
+      kind: INDEX_KINDS.some((k) => k.id === raw.kind) ? (raw.kind as IndexKind) : undefined,
+      where: optStr(raw.where, 4000),
+      includeIds: includeIds.length ? includeIds : undefined,
+    });
   }
   const checks: CheckConstraint[] = [];
   for (const raw of arr(v.checks, 500)) {
@@ -100,6 +125,9 @@ function parseEntity(v: unknown): Entity | null {
     owner: optStr(v.owner, 255),
     steward: optStr(v.steward, 255),
     storage: optStr(v.storage, 8000),
+    scd: v.scd === 1 || v.scd === 2 ? v.scd : undefined,
+    retention: optStr(v.retention, 255),
+    props: propMap(v.props),
   };
 }
 
@@ -178,6 +206,7 @@ function parseModel(v: unknown): DataModel | null {
   }
 
   const submodels: Submodel[] = [];
+  const relIds = new Set(relationships.map((r) => r.id));
   for (const raw of arr(v.submodels, 2000)) {
     if (!isObj(raw)) continue;
     submodels.push({
@@ -187,6 +216,27 @@ function parseModel(v: unknown): DataModel | null {
       entityIds: [...new Set(arr(raw.entityIds, 50000).filter((x): x is string => typeof x === 'string' && entityIds.has(x)))],
       positions: parsePositions(raw.positions, entityIds),
     });
+    const notes: Annotation[] = [];
+    for (const n of arr(raw.notes, 2000)) {
+      if (!isObj(n) || typeof n.text !== 'string') continue;
+      notes.push({
+        id: id(n.id), text: n.text.slice(0, 20000),
+        x: coord(n.x, -1e7, 1e7, 40), y: coord(n.y, -1e7, 1e7, 40), w: coord(n.w, 40, 4000, 180), h: coord(n.h, 24, 4000, 80),
+        color: typeof n.color === 'string' && COLOR.test(n.color) ? n.color : undefined,
+      });
+    }
+    if (notes.length) submodels[submodels.length - 1].notes = notes;
+    if (isObj(raw.bends)) {
+      const bends: Record<string, number> = {};
+      let count = 0;
+      for (const key of Object.keys(raw.bends).slice(0, 200000)) {
+        const value = raw.bends[key];
+        if (FORBIDDEN_KEYS.has(key) || !relIds.has(key) || typeof value !== 'number' || !Number.isFinite(value)) continue;
+        bends[key] = Math.min(5000, Math.max(-5000, Math.round(value)));
+        count++;
+      }
+      if (count) submodels[submodels.length - 1].bends = bends;
+    }
     if (bool(raw.isMain) && !submodels.some((s) => s.isMain)) submodels[submodels.length - 1].isMain = true;
   }
   if (!submodels.some((s) => s.isMain)) {
@@ -217,6 +267,11 @@ function parseModel(v: unknown): DataModel | null {
   return model;
 }
 
+const wordList = (v: unknown): string[] | undefined => {
+  const words = [...new Set(arr(v, 200).filter((x): x is string => typeof x === 'string' && /^[\p{L}\p{N}]{1,40}$/u.test(x)))];
+  return words.length ? words : undefined;
+};
+
 const template = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[A-Za-z0-9_{}]{1,100}$/.test(v) ? v : undefined;
 
@@ -238,8 +293,14 @@ function parseNaming(v: unknown): NamingStandards {
     pkTemplate: template(v.pkTemplate),
     fkTemplate: template(v.fkTemplate),
     ixTemplate: template(v.ixTemplate),
+    classWords: wordList(v.classWords),
   };
 }
+
+const valueList = (v: unknown): string[] | undefined => {
+  const values = [...new Set(arr(v, 1000).filter((x): x is string => typeof x === 'string' && x !== '').map((x) => x.slice(0, 255)))];
+  return values.length ? values : undefined;
+};
 
 /** Parses and validates a document file. Throws an Error with a readable message on bad input. */
 export function parseDocument(text: string): ModelDocument {
@@ -267,6 +328,7 @@ export function parseDocument(text: string): ModelDocument {
       nullable: d.nullable !== false,
       defaultValue: optStr(d.defaultValue, 4000),
       definition: optStr(d.definition, 100000),
+      values: valueList(d.values),
     });
   }
   // Governance metadata. Files written by version 0.1 have none of it: defaults apply.
@@ -335,6 +397,9 @@ export function parseDocument(text: string): ModelDocument {
       targetAttrId: optId(m.targetAttrId),
       expression: optStr(m.expression, 8000),
       notes: optStr(m.notes, 8000),
+      join: optStr(m.join, 8000),
+      filter: optStr(m.filter, 8000),
+      assertion: optStr(m.assertion, 8000),
     };
     if (
       hasAttr(mapping.sourceModelId, mapping.sourceEntityId, mapping.sourceAttrId) &&
@@ -342,6 +407,19 @@ export function parseDocument(text: string): ModelDocument {
     ) {
       mappings.push(mapping);
     }
+  }
+  const processes: BusinessProcess[] = [];
+  for (const p of arr(raw.processes, 5000)) {
+    if (!isObj(p) || typeof p.name !== 'string' || !p.name.trim()) continue;
+    const usage: BusinessProcess['usage'] = [];
+    for (const u of arr(p.usage, 50000)) {
+      if (!isObj(u)) continue;
+      const modelId = str(u.modelId, 64);
+      const entityId = str(u.entityId, 64);
+      const ops = [...'CRUD'].filter((letter) => typeof u.ops === 'string' && u.ops.toUpperCase().includes(letter)).join('');
+      if (ops && hasAttr(modelId, entityId) && !usage.some((x) => x.modelId === modelId && x.entityId === entityId)) usage.push({ modelId, entityId, ops });
+    }
+    processes.push({ id: id(p.id), name: p.name.slice(0, 255), description: optStr(p.description, 8000), usage });
   }
   return {
     format: 'modeler-dm',
@@ -354,5 +432,6 @@ export function parseDocument(text: string): ModelDocument {
     tags,
     mappings,
     rules,
+    processes: processes.length ? processes : undefined,
   };
 }
