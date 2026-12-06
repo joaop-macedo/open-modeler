@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install
+        run: |
+          npm ci
+          pip install lxml==6.1.3 python-docx==1.2.0 fastavro==1.14.0 rdflib==7.6.0 sqlglot==30.38.0 pglast==8.9
+
+      - name: Unit tests (writes the files the checkers read)
+        run: npm test
+
+      - name: Build app and command line
+        run: npm run build
+
+      - name: Built files match the commit
+        run: git diff --exit-code -- dist dist-cli
+
+      - name: Command line
+        run: bash scripts/test_cli.sh
+
+      - name: Third-party checks of the outputs
+        run: |
+          python scripts/check_exports.py tests/out
+          python scripts/check_sql.py tests/out
+          node scripts/check_mongo.mjs tests/out/warehouse.mongodb.js

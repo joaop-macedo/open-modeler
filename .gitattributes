@@ -1,0 +1,17 @@
+# Text files are stored with LF and checked out with LF on every OS (Windows included),
+# so the built files and test fixtures stay byte-identical to what the tests expect.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary test fixtures and outputs
+*.parquet binary
+*.png binary
+*.jpg binary
+*.docx binary
+*.zip binary
+
+# Built files: shown as generated in GitHub diffs and language stats
+dist/** linguist-generated=true
+dist-cli/** linguist-generated=true
+tests/fixtures/** linguist-vendored=true
