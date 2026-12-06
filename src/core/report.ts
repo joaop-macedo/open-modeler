@@ -5,8 +5,9 @@ import { nodeLabel, validMappings } from './governance';
 import { formatType } from './datatypes';
 import { fkAttrIds } from './model';
 import { escapeHtml as h } from './util';
+import { processActivities, processDiagramsInOrder } from './bpmn';
 
-export type ReportSection = 'diagrams' | 'columns' | 'keys' | 'relationships' | 'governance' | 'ddl' | 'domains' | 'glossary' | 'mappings';
+export type ReportSection = 'diagrams' | 'columns' | 'keys' | 'relationships' | 'governance' | 'ddl' | 'domains' | 'glossary' | 'mappings' | 'processes';
 export const REPORT_SECTIONS: { id: ReportSection; label: string; htmlOnly?: boolean; off?: boolean }[] = [
   { id: 'diagrams', label: 'Diagram of each model', htmlOnly: true },
   { id: 'columns', label: 'Columns / attributes' },
@@ -17,6 +18,7 @@ export const REPORT_SECTIONS: { id: ReportSection; label: string; htmlOnly?: boo
   { id: 'domains', label: 'Domains' },
   { id: 'glossary', label: 'Business glossary' },
   { id: 'mappings', label: 'Source-to-target mappings' },
+  { id: 'processes', label: 'Process diagrams (BPMN) and their activities' },
 ];
 
 /** What a report holds: which models, which sections, and its title. Everything by default except DDL. */
@@ -36,7 +38,8 @@ export const reportModels = (doc: ModelDocument, o?: ReportOptions) => (o?.model
 
 /**
  * Self-contained HTML data dictionary report. Every model value is HTML-escaped.
- * `diagrams` optionally maps model id -> SVG markup produced by this application.
+ * `diagrams` optionally maps model id -> SVG markup produced by this application, and
+ * `process:<diagram id>` -> SVG of a process diagram.
  */
 export function generateReport(doc: ModelDocument, diagrams: Record<string, string> = {}, options: ReportOptions = {}): string {
   const out: string[] = [];
@@ -64,6 +67,8 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
     '<nav>',
   );
   models.forEach((m, i) => out.push(`<a href="#m${i}">${h(m.name)}</a>`));
+  const processDiagrams = want('processes') ? processDiagramsInOrder(doc) : [];
+  if (processDiagrams.length) out.push('<a href="#processes">Process diagrams</a>');
   out.push('</nav>');
 
   const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
@@ -171,6 +176,22 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
       );
     }
     out.push('</table>');
+  }
+  if (processDiagrams.length) {
+    out.push('<h2 id="processes">Process Diagrams</h2>');
+    for (const d of processDiagrams) {
+      out.push(`<h3>${h(d.name)}</h3>`);
+      if (d.documentation) out.push(`<p>${h(d.documentation)}</p>`);
+      out.push(`<p class="muted">BPMN 2.0 &middot; ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools</p>`);
+      const svg = diagrams[`process:${d.id}`];
+      if (svg) out.push(`<div class="diagram">${svg}</div>`);
+      const rows = processActivities(doc, d);
+      if (rows.length) {
+        out.push('<table><thead><tr><th>Activity</th><th>Type</th><th>Pool / lane</th><th>Business process</th><th>Data (CRUD)</th></tr></thead>');
+        for (const r of rows) out.push(`<tr><td>${h(r.name)}</td><td>${h(r.type)}</td><td>${h(r.lane)}</td><td>${h(r.process)}</td><td>${h(r.data)}</td></tr>`);
+        out.push('</table>');
+      }
+    }
   }
   out.push('</body></html>');
   return out.join('\n');

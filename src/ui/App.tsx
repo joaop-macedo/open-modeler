@@ -25,6 +25,11 @@ import { EntityEditor } from './EntityEditor';
 import { GlossaryDialog, ImpactDialog, MappingsDialog, TagsDialog } from './Governance';
 import { Explorer } from './Explorer';
 import { saveFile, MODEL_FILE } from './files';
+import { BpmnElementDialog, ProcessCanvas, ProcessDiagramDialog } from './Process';
+import {
+  bpmnAlign, bpmnCopy, bpmnCut, bpmnDelete, bpmnDistribute, bpmnDuplicate, bpmnNudge, bpmnPaste, bpmnSelectAll, closeProcessDiagram,
+  diagramOf, exportBpmn, hasBpmnClipboard, importBpmnFile, liveSelection, newProcessDiagram, parentsOf, processCanvas,
+} from './bpmnActions';
 
 interface MenuItem {
   label?: string;
@@ -37,15 +42,23 @@ interface MenuItem {
 const open = (dialog: Dialog) => () => setUI({ dialog });
 
 function useMenus(): [string, MenuItem[]][] {
-  const selEntityCount = useStore((s) => s.ui.selEntities.length);
-  const selRelCount = useStore((s) => s.ui.selRels.length);
+  // While a process diagram is shown, the data model selection is out of sight: commands on it are off.
+  const processId = useStore((s) => s.ui.processId);
+  const selEntityCount = useStore((s) => (s.ui.processId ? 0 : s.ui.selEntities.length));
+  const selRelCount = useStore((s) => (s.ui.processId ? 0 : s.ui.selRels.length));
+  const bpmnSel = useStore((s) => {
+    const d = diagramOf(s.doc, s.ui.processId);
+    return d ? liveSelection(d, s.ui.bpmnSel).length : 0;
+  });
   const p = useStore((s) => s.ui.prefs);
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
   const model = useStore((s) => activeModel(s));
   const hasSel = selEntityCount + selRelCount > 0;
-  const oneEntity = useStore((s) => (s.ui.selEntities.length === 1 ? s.ui.selEntities[0] : null));
+  const oneEntity = useStore((s) => (!s.ui.processId && s.ui.selEntities.length === 1 ? s.ui.selEntities[0] : null));
   const sep: MenuItem = {};
+  const bp = !!processId;
+  const view = processCanvas;
   return [
     ['File', [
       { label: 'New', run: newDocument },
@@ -59,6 +72,7 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Export Diagram as PNG…', run: () => void exportPng() },
       { label: 'Export Diagram as JPEG…', run: () => void exportJpeg() },
       { label: 'Print Diagram…', shortcut: 'Ctrl+P', run: printDiagram },
+      { label: 'Export Process Diagram (BPMN 2.0)…', run: () => void exportBpmn(), disabled: !bp },
       { label: 'Data Dictionary Report (HTML)…', run: open({ type: 'report', format: 'html' }) },
       { label: 'Data Dictionary (Word)…', run: open({ type: 'report', format: 'docx' }) },
       { label: 'Data Dictionary (CSV for Excel)…', run: () => void exportDictionaryCsv() },
@@ -74,16 +88,26 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Undo', shortcut: 'Ctrl+Z', run: undo, disabled: !canUndo },
       { label: 'Redo', shortcut: 'Ctrl+Y', run: redo, disabled: !canRedo },
       sep,
-      { label: 'Cut', shortcut: 'Ctrl+X', run: cutSelection, disabled: !selEntityCount },
-      { label: 'Copy', shortcut: 'Ctrl+C', run: () => void copySelection(), disabled: !selEntityCount },
-      { label: 'Paste', shortcut: 'Ctrl+V', run: pasteClipboard },
+      ...(bp ? [
+        { label: 'Cut', shortcut: 'Ctrl+X', run: bpmnCut, disabled: !bpmnSel },
+        { label: 'Copy', shortcut: 'Ctrl+C', run: () => void bpmnCopy(), disabled: !bpmnSel },
+        { label: 'Paste', shortcut: 'Ctrl+V', run: bpmnPaste, disabled: !hasBpmnClipboard() },
+        sep,
+        { label: 'Select All', shortcut: 'Ctrl+A', run: bpmnSelectAll },
+        { label: 'Duplicate', shortcut: 'Ctrl+D', run: bpmnDuplicate, disabled: !bpmnSel },
+        { label: 'Delete', shortcut: 'Del', run: bpmnDelete, disabled: !bpmnSel },
+      ] : [
+        { label: 'Cut', shortcut: 'Ctrl+X', run: cutSelection, disabled: !selEntityCount },
+        { label: 'Copy', shortcut: 'Ctrl+C', run: () => void copySelection(), disabled: !selEntityCount },
+        { label: 'Paste', shortcut: 'Ctrl+V', run: pasteClipboard },
+        sep,
+        { label: 'Select All', shortcut: 'Ctrl+A', run: selectAll },
+        { label: 'Duplicate', shortcut: 'Ctrl+D', run: duplicateSelection, disabled: !selEntityCount },
+        { label: 'Delete', shortcut: 'Del', run: () => deleteSelection(), disabled: !hasSel },
+        { label: 'Delete from Model', shortcut: 'Shift+Del', run: () => deleteSelection(true), disabled: !hasSel },
+      ]),
       sep,
-      { label: 'Select All', shortcut: 'Ctrl+A', run: selectAll },
-      { label: 'Duplicate', shortcut: 'Ctrl+D', run: duplicateSelection, disabled: !selEntityCount },
-      { label: 'Delete', shortcut: 'Del', run: () => deleteSelection(), disabled: !hasSel },
-      { label: 'Delete from Model', shortcut: 'Shift+Del', run: () => deleteSelection(true), disabled: !hasSel },
-      sep,
-      { label: 'Find…', shortcut: 'Ctrl+F', run: open({ type: 'find' }) },
+      { label: 'Find…', shortcut: 'Ctrl+F', run: open({ type: 'find' }), disabled: bp },
       { label: 'Find and Replace…', shortcut: 'Ctrl+H', run: open({ type: 'bulk', tab: 'find' }) },
     ]],
     ['Model', [
@@ -111,6 +135,9 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Import Schema File (JSON Schema, OpenAPI, Avro, Protobuf, dbt, Parquet, DBML)…', run: open({ type: 'schemaImport' }) },
       { label: 'Compare and Merge…', shortcut: 'F8', run: open({ type: 'compare' }) },
       sep,
+      { label: 'New Process Diagram (BPMN)', run: newProcessDiagram },
+      { label: 'Import BPMN 2.0 Process…', run: () => void importBpmnFile() },
+      sep,
       { label: 'Naming Standards…', run: open({ type: 'naming' }) },
       { label: 'Bulk Editor…', run: open({ type: 'bulk', tab: 'attrs' }) },
       { label: 'Import Data Dictionary (CSV)…', run: open({ type: 'bulk', tab: 'csv' }) },
@@ -129,27 +156,26 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Export CRUD Matrix (CSV)…', run: () => void exportCrudCsv() },
     ]],
     ['Layout', [
-      { label: 'Auto Layout', run: () => autoLayoutDiagram() },
-      { label: 'Circular Layout', run: () => autoLayoutDiagram('circular') },
-      { label: 'Grid Layout', run: () => autoLayoutDiagram('grid') },
-      { label: 'Force-Directed Layout', run: () => autoLayoutDiagram('force') },
-      { label: 'Reset Line Routing', run: resetRouting },
+      { label: 'Auto Layout', run: () => autoLayoutDiagram(), disabled: bp },
+      { label: 'Circular Layout', run: () => autoLayoutDiagram('circular'), disabled: bp },
+      { label: 'Grid Layout', run: () => autoLayoutDiagram('grid'), disabled: bp },
+      { label: 'Force-Directed Layout', run: () => autoLayoutDiagram('force'), disabled: bp },
+      { label: 'Reset Line Routing', run: resetRouting, disabled: bp },
       sep,
-      { label: 'Align Left', run: () => alignSelection('left'), disabled: selEntityCount < 2 },
-      { label: 'Align Center', run: () => alignSelection('center'), disabled: selEntityCount < 2 },
-      { label: 'Align Right', run: () => alignSelection('right'), disabled: selEntityCount < 2 },
-      { label: 'Align Top', run: () => alignSelection('top'), disabled: selEntityCount < 2 },
-      { label: 'Align Middle', run: () => alignSelection('middle'), disabled: selEntityCount < 2 },
-      { label: 'Align Bottom', run: () => alignSelection('bottom'), disabled: selEntityCount < 2 },
-      { label: 'Distribute Horizontally', run: () => distributeSelection('h'), disabled: selEntityCount < 3 },
-      { label: 'Distribute Vertically', run: () => distributeSelection('v'), disabled: selEntityCount < 3 },
+      ...(['left', 'center', 'right', 'top', 'middle', 'bottom'] as const).map((m) => ({
+        label: `Align ${m[0].toUpperCase()}${m.slice(1)}`,
+        run: () => (bp ? bpmnAlign(m) : alignSelection(m)),
+        disabled: (bp ? bpmnSel : selEntityCount) < 2,
+      })),
+      { label: 'Distribute Horizontally', run: () => (bp ? bpmnDistribute('h') : distributeSelection('h')), disabled: (bp ? bpmnSel : selEntityCount) < 3 },
+      { label: 'Distribute Vertically', run: () => (bp ? bpmnDistribute('v') : distributeSelection('v')), disabled: (bp ? bpmnSel : selEntityCount) < 3 },
     ]],
     ['View', [
-      { label: 'Zoom In', shortcut: '+', run: () => zoomAt(1.25) },
-      { label: 'Zoom Out', shortcut: '-', run: () => zoomAt(0.8) },
-      { label: 'Fit to Window', shortcut: 'Ctrl+0', run: () => fitToWindow() },
-      { label: 'Zoom to Selection', run: zoomToSelection, disabled: !selEntityCount },
-      { label: 'Actual Size', run: () => zoomAt(1 / getState().ui.view.zoom) },
+      { label: 'Zoom In', shortcut: '+', run: () => (bp ? view.current?.zoomBy(1.25) : zoomAt(1.25)) },
+      { label: 'Zoom Out', shortcut: '-', run: () => (bp ? view.current?.zoomBy(0.8) : zoomAt(0.8)) },
+      { label: 'Fit to Window', shortcut: 'Ctrl+0', run: () => (bp ? view.current?.fit() : fitToWindow()) },
+      { label: 'Zoom to Selection', run: () => (bp ? view.current?.zoomToSelection() : zoomToSelection()), disabled: bp ? !bpmnSel : !selEntityCount },
+      { label: 'Actual Size', run: () => (bp ? view.current?.actualSize() : zoomAt(1 / getState().ui.view.zoom)) },
       sep,
       { label: 'Show All Attributes', checked: p.level === 'all', run: () => setPrefs({ level: 'all' }) },
       { label: 'Show Keys Only', checked: p.level === 'keys', run: () => setPrefs({ level: 'keys' }) },
@@ -230,6 +256,50 @@ const TOOLS: { tool: Tool; label: string; title: string; logicalOnly?: boolean }
   { tool: 'note', label: 'Note', title: 'Add a text note to the diagram (N)' },
 ];
 
+/** Toolbar while a process diagram is open: the element palette sits above the canvas. */
+function ProcessToolBar() {
+  const name = useStore((s) => diagramOf(s.doc, s.ui.processId)?.name ?? '');
+  // A sub-process's content: the way back up to the diagram holding the sub-process.
+  const parentId = useStore((s) => (s.ui.processId ? parentsOf(s.doc).get(s.ui.processId)?.diagramId ?? null : null));
+  const parentName = useStore((s) => (parentId ? diagramOf(s.doc, parentId)?.name ?? '' : ''));
+  const parentNode = useStore((s) => (s.ui.processId ? parentsOf(s.doc).get(s.ui.processId)?.nodeId ?? null : null));
+  const models = useStore((s) => s.doc.models);
+  const canUndo = useStore((s) => s.past.length > 0);
+  const canRedo = useStore((s) => s.future.length > 0);
+  const modelId = useStore((s) => s.ui.modelId);
+  return (
+    <div className="toolbar" role="toolbar" aria-label="Tools">
+      <button onClick={() => void openDocument()} title="Open (Ctrl+O)">Open</button>
+      <button onClick={() => void saveDocument()} title="Save (Ctrl+S)">Save</button>
+      <button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">Undo</button>
+      <button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)">Redo</button>
+      <span className="tb-sep" />
+      {parentId && (
+        <button
+          onClick={() => setUI({ processId: parentId, bpmnSel: parentNode ? [parentNode] : [], dialog: null })}
+          title={`Up to the diagram that holds this sub-process: ${parentName}`} data-testid="process-up"
+        >
+          ↑ {parentName}
+        </button>
+      )}
+      <span className="tb-title" title={name}><span className="badge process">P</span>{name}</span>
+      <button onClick={() => void exportBpmn()} title="Save this diagram as a BPMN 2.0 file" data-testid="tb-bpmn">BPMN…</button>
+      <span className="tb-sep" />
+      <button onClick={() => processCanvas.current?.fit()} title="Fit to window (Ctrl+0)">Fit</button>
+      <button onClick={() => processCanvas.current?.zoomBy(0.8)} title="Zoom out" aria-label="Zoom out">−</button>
+      <button onClick={() => processCanvas.current?.zoomBy(1.25)} title="Zoom in" aria-label="Zoom in">+</button>
+      <span className="grow" />
+      <button onClick={closeProcessDiagram} title="Back to the data model diagram" data-testid="process-close">Close process diagram</button>
+      <label className="tb-model">
+        Model
+        <select value={modelId} onChange={(e) => selectModel(e.target.value)} data-testid="model-select">
+          {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function ToolBar() {
   const tool = useStore((s) => s.ui.tool);
   const model = useStore((s) => activeModel(s));
@@ -269,6 +339,27 @@ function ToolBar() {
           {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
       </label>
+    </div>
+  );
+}
+
+function ProcessStatusBar() {
+  const d = useStore((s) => diagramOf(s.doc, s.ui.processId));
+  const fileName = useStore((s) => s.ui.fileName);
+  const dirty = useStore((s) => s.ui.dirty);
+  const selected = useStore((s) => {
+    const x = diagramOf(s.doc, s.ui.processId);
+    return x ? liveSelection(x, s.ui.bpmnSel).length : 0;
+  });
+  if (!d) return null;
+  return (
+    <div className="statusbar">
+      <span>{fileName || 'Unsaved document'}{dirty ? ' •' : ''}</span>
+      <span>Process diagram: {d.name}</span>
+      <span>BPMN 2.0</span>
+      <span>{d.nodes.length} elements, {d.flows.length} flows, {d.pools.length} pools</span>
+      <span className="grow" />
+      <span>{selected ? `${selected} selected` : ''}</span>
     </div>
   );
 }
@@ -343,6 +434,8 @@ function DialogHost() {
     case 'report': return <ReportDialog key={dialog.format} format={dialog.format} />;
     case 'roles': return <RolesDialog />;
     case 'group': return <GroupEditor key={dialog.id} id={dialog.id} />;
+    case 'bpmn': return <BpmnElementDialog key={dialog.id} diagramId={dialog.diagramId} id={dialog.id} />;
+    case 'processDiagram': return <ProcessDiagramDialog key={dialog.id} id={dialog.id} />;
   }
 }
 
@@ -367,6 +460,30 @@ function useShortcuts(): void {
         return;
       }
       if (s.ui.dialog || typing) return;
+      if (s.ui.processId) {
+        // Process diagram open: the data model shortcuts are off; the canvas handles its own keys.
+        if (mod) {
+          const map: Record<string, () => void> = {
+            z: () => (ev.shiftKey ? redo() : undo()), y: redo, a: bpmnSelectAll, d: bpmnDuplicate,
+            o: () => void openDocument(), c: () => void bpmnCopy(), x: bpmnCut, v: bpmnPaste,
+          };
+          if (map[key]) {
+            ev.preventDefault();
+            map[key]();
+          }
+        } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+          ev.preventDefault();
+          bpmnDelete();
+        } else if (ev.key.startsWith('Arrow')) {
+          ev.preventDefault();
+          const step = ev.shiftKey ? 50 : 10;
+          bpmnNudge(ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0, ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0);
+        } else if (ev.key === 'F1') {
+          ev.preventDefault();
+          setUI({ dialog: { type: 'help' } });
+        }
+        return;
+      }
       if (mod) {
         const map: Record<string, () => void> = {
           z: () => (ev.shiftKey ? redo() : undo()), y: redo, a: selectAll, d: duplicateSelection,
@@ -452,6 +569,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 export function App() {
   useShortcuts();
   const toastText = useStore((s) => s.ui.toast);
+  const processOpen = useStore((s) => !!s.ui.processId);
   const title = useStore((s) => `${s.ui.dirty ? '• ' : ''}${s.ui.fileName || s.doc.name} - Modeler`);
   useEffect(() => {
     document.title = title;
@@ -460,15 +578,14 @@ export function App() {
     <ErrorBoundary>
       <div className="app">
         <MenuBar />
-        <ToolBar />
+        {processOpen ? <ProcessToolBar /> : <ToolBar />}
         <div className="main">
           <Explorer />
           <div className="workspace">
-            <Canvas />
-            <SubmodelTabs />
+            {processOpen ? <ProcessCanvas /> : <><Canvas /><SubmodelTabs /></>}
           </div>
         </div>
-        <StatusBar />
+        {processOpen ? <ProcessStatusBar /> : <StatusBar />}
         <DialogHost />
         {toastText && <div className="toast" role="status">{toastText}</div>}
       </div>

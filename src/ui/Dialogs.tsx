@@ -22,7 +22,7 @@ import {
   useStore,
 } from '../state/store';
 import { deleteModel, deleteSubmodel } from './actions';
-import { Check, closeDialog, Field, LinesField, Modal, NumInput } from './common';
+import { Check, closeDialog, Field, LinesField, Modal, NumInput, Tabs } from './common';
 import { buildScene } from './Diagram';
 import { copyText, openTextFile, saveFile, SQL_FILE } from './files';
 
@@ -768,16 +768,48 @@ const SHORTCUTS: [string, string][] = [
   ['Esc', 'Cancel the current tool or close a dialog'],
 ];
 
+const PROCESS_SHORTCUTS: [string, string][] = [
+  ['S, I, E', 'Start, intermediate and end event'],
+  ['T, B', 'Task, sub-process (change the task type in its editor: user, service, script...)'],
+  ['X, P, O, G', 'Exclusive, parallel, inclusive and event-based gateway'],
+  ['J, D, A, L', 'Data object, data store, text annotation, pool'],
+  ['C', 'Connect: click the source, then the target. The flow kind follows BPMN: sequence, message (between pools), data association, association'],
+  ['V or Esc', 'Back to the select tool'],
+  ['Double-click, Enter, F2', 'Edit the element: name, type, trigger, condition, default flow, CRUD letters, linked tables'],
+  ['Pool name band', 'Click to select and drag the pool with its contents; drag the corner square to resize'],
+];
+
 export function HelpDialog() {
+  const [tab, setTab] = useState<'models' | 'processes'>(() => (getState().ui.processId ? 'processes' : 'models'));
   return (
-    <Modal title="Help - Modeler 1.0.0" width={720} footer={<button onClick={closeDialog}>Close</button>}>
-      <p>
-        Work top-down: design a <b>logical</b> model, <b>Model &gt; Generate Physical Model</b> for a platform, then <b>Tools &gt; Generate Database (DDL)</b>.
-        Or bottom-up: <b>Tools &gt; Reverse Engineer</b> a DDL script, then <b>Tools &gt; Compare and Merge</b> it with your model to get an ALTER script.
-      </p>
-      <table className="grid static">
-        <tbody>{SHORTCUTS.map(([k, v]) => <tr key={k}><td className="nowrap"><b>{k}</b></td><td>{v}</td></tr>)}</tbody>
-      </table>
+    <Modal title="Help - Modeler 1.1.0" width={720} footer={<button onClick={closeDialog}>Close</button>}>
+      <Tabs tabs={[['models', 'Data models'], ['processes', 'Process diagrams (BPMN 2.0)']]} value={tab} onChange={setTab} />
+      {tab === 'models' ? (
+        <>
+          <p>
+            Work top-down: design a <b>logical</b> model, <b>Model &gt; Generate Physical Model</b> for a platform, then <b>Tools &gt; Generate Database (DDL)</b>.
+            Or bottom-up: <b>Tools &gt; Reverse Engineer</b> a DDL script, then <b>Tools &gt; Compare and Merge</b> it with your model to get an ALTER script.
+          </p>
+          <table className="grid static">
+            <tbody>{SHORTCUTS.map(([k, v]) => <tr key={k}><td className="nowrap"><b>{k}</b></td><td>{v}</td></tr>)}</tbody>
+          </table>
+        </>
+      ) : (
+        <>
+          <p>
+            Start from <b>Explorer &gt; Process Diagrams</b> or <b>Tools &gt; New Process Diagram</b>. Link activities to business processes and
+            data objects or stores to tables; then <b>Check… &gt; Update CRUD Matrix</b> fills the CRUD matrix from the diagram. A sub-process has
+            its own diagram: click its + marker to open it, and the toolbar button to go back up.
+          </p>
+          <p>
+            <b>File &gt; Export Process Diagram</b> writes a standard BPMN 2.0 file with its layout, for other BPMN tools;
+            <b> Tools &gt; Import BPMN 2.0 Process</b> reads one.
+          </p>
+          <table className="grid static">
+            <tbody>{PROCESS_SHORTCUTS.map(([k, v]) => <tr key={k}><td className="nowrap"><b>{k}</b></td><td>{v}</td></tr>)}</tbody>
+          </table>
+        </>
+      )}
       <p className="muted">Everything runs locally in this window. The app makes no network requests; models are saved as .dmj (JSON) files, and unsaved work is kept in this browser's local storage for crash recovery.</p>
     </Modal>
   );

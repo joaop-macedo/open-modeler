@@ -3,7 +3,8 @@ import type {
   NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, SchemaObject, SchemaObjectKind,
   Submodel, SubtypeCluster, TagDef, Term,
 } from './types';
-import { CARDINALITIES, ENTITY_ROLES, INDEX_KINDS, NOTATIONS, PROPERTY_TYPES, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
+import { BPMN_EVENT_DEFS, BPMN_FLOW_KINDS, BPMN_LIMITS, BPMN_NODE_KINDS, CARDINALITIES, ENTITY_ROLES, INDEX_KINDS, NOTATIONS, PROPERTY_TYPES, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
+import type { BpmnFlow, BpmnNode, BpmnPool, ProcessDiagram } from './types';
 import { DEFAULT_NAMING, defaultTags, syncForeignKeys } from './model';
 import { uid } from './util';
 
@@ -484,5 +485,129 @@ export function parseDocument(text: string): ModelDocument {
     rules,
     processes: processes.length ? processes : undefined,
     propertyDefs: propertyDefs.length ? propertyDefs : undefined,
+    processDiagrams: parseProcessDiagrams(raw.processDiagrams, processes, hasAttr),
   };
+}
+
+/** BPMN diagrams: every element checked, links to entities and business processes verified. */
+function parseProcessDiagrams(
+  v: unknown, processes: { id: string }[], hasEntity: (modelId: string, entityId: string) => boolean,
+): ProcessDiagram[] | undefined {
+  const out: ProcessDiagram[] = [];
+  const procIds = new Set(processes.map((p) => p.id));
+  const diagramIds = new Set<string>();
+  const C = 1e6;
+  for (const raw of arr(v, BPMN_LIMITS.diagrams)) {
+    if (!isObj(raw) || typeof raw.name !== 'string') continue;
+    let diagramId = id(raw.id);
+    while (diagramIds.has(diagramId)) diagramId = uid();
+    diagramIds.add(diagramId);
+    const seen = new Set<string>([diagramId]);
+    const fresh = (x: unknown) => {
+      let k = id(x);
+      while (seen.has(k)) k = uid();
+      seen.add(k);
+      return k;
+    };
+    const pools: BpmnPool[] = [];
+    for (const p of arr(raw.pools, BPMN_LIMITS.pools)) {
+      if (!isObj(p)) continue;
+      const pool: BpmnPool = {
+        id: fresh(p.id), name: str(p.name, 255), x: coord(p.x, -C, C, 0), y: coord(p.y, -C, C, 0),
+        w: coord(p.w, 200, C, 900), h: coord(p.h, 60, C, 240), lanes: [],
+      };
+      const lanes = arr(p.lanes, BPMN_LIMITS.lanes).filter(isObj).map((l) => ({ id: fresh(l.id), name: str(l.name, 255), h: coord(l.h, 20, C, 100) }));
+      if (lanes.length) {
+        // Heights must add up to the pool height.
+        const total = lanes.reduce((s2, l) => s2 + l.h, 0);
+        let used = 0;
+        pool.lanes = lanes.map((l, i) => {
+          const h = i === lanes.length - 1 ? pool.h - used : Math.max(20, Math.round((l.h / total) * pool.h));
+          used += h;
+          return { ...l, h };
+        });
+      }
+      pools.push(pool);
+    }
+    const nodes: BpmnNode[] = [];
+    for (const n of arr(raw.nodes, BPMN_LIMITS.nodes)) {
+      if (!isObj(n)) continue;
+      const kind = BPMN_NODE_KINDS.includes(n.kind as BpmnNode['kind']) ? (n.kind as BpmnNode['kind']) : null;
+      if (!kind) continue;
+      const node: BpmnNode = {
+        id: fresh(n.id), kind, name: str(n.name, 2000), x: coord(n.x, -C, C, 0), y: coord(n.y, -C, C, 0),
+        w: coord(n.w, 10, 10000, 100), h: coord(n.h, 10, 10000, 80),
+      };
+      if (BPMN_EVENT_DEFS.includes(n.eventDef as never) && ['startEvent', 'intermediateEvent', 'endEvent'].includes(kind)) node.eventDef = n.eventDef as BpmnNode['eventDef'];
+      if (n.throwing === true && kind === 'intermediateEvent') node.throwing = true;
+      const pid = optId(n.processId);
+      if (pid && procIds.has(pid)) node.processId = pid;
+      const refs = arr(n.entities, 200).filter(isObj).map((r) => ({ modelId: str(r.modelId, 64), entityId: str(r.entityId, 64) }))
+        .filter((r, i, all) => hasEntity(r.modelId, r.entityId) && all.findIndex((x) => x.modelId === r.modelId && x.entityId === r.entityId) === i);
+      if (refs.length && (kind === 'dataObject' || kind === 'dataStore')) node.entities = refs;
+      const documentation = optStr(n.documentation, 20000);
+      if (documentation) node.documentation = documentation;
+      const childId = optId(n.childId);
+      if (childId && kind === 'subProcess') node.childId = childId;
+      nodes.push(node);
+    }
+    const ends = new Set([...nodes.map((n) => n.id), ...pools.map((p) => p.id)]);
+    const flows: BpmnFlow[] = [];
+    for (const f of arr(raw.flows, BPMN_LIMITS.flows)) {
+      if (!isObj(f)) continue;
+      const kind = BPMN_FLOW_KINDS.includes(f.kind as BpmnFlow['kind']) ? (f.kind as BpmnFlow['kind']) : null;
+      const sourceId = str(f.sourceId, 64);
+      const targetId = str(f.targetId, 64);
+      if (!kind || !ends.has(sourceId) || !ends.has(targetId) || sourceId === targetId) continue;
+      const flow: BpmnFlow = { id: fresh(f.id), kind, sourceId, targetId };
+      const name = optStr(f.name, 1000);
+      if (name) flow.name = name;
+      if (kind === 'sequence') {
+        const cond = optStr(f.condition, 4000);
+        if (cond) flow.condition = cond;
+        if (f.isDefault === true && !flows.some((g) => g.kind === 'sequence' && g.sourceId === sourceId && g.isDefault)) {
+          flow.isDefault = true;
+          delete flow.condition;
+        }
+      }
+      if (kind === 'data') {
+        const crud = typeof f.crud === 'string' ? [...'CRUD'].filter((l) => (f.crud as string).toUpperCase().includes(l)).join('') : '';
+        if (crud) flow.crud = crud;
+      }
+      flows.push(flow);
+    }
+    const diagram: ProcessDiagram = { id: diagramId, name: str(raw.name, 255) || 'Process', pools, nodes, flows };
+    const documentation = optStr(raw.documentation, 20000);
+    if (documentation) diagram.documentation = documentation;
+    out.push(diagram);
+  }
+  // Sub-process contents: each link must reach another diagram, each diagram belongs to one
+  // sub-process at most, and following the links never loops.
+  const ids = new Set(out.map((d) => d.id));
+  const owner = new Map<string, BpmnNode>();
+  const parentOf = new Map<string, string>();
+  for (const d of out) {
+    for (const n of d.nodes) {
+      if (!n.childId) continue;
+      if (!ids.has(n.childId) || n.childId === d.id || owner.has(n.childId)) delete n.childId;
+      else {
+        owner.set(n.childId, n);
+        parentOf.set(n.childId, d.id);
+      }
+    }
+  }
+  for (const d of out) {
+    const seen = new Set<string>([d.id]);
+    for (let cur = parentOf.get(d.id); cur; cur = parentOf.get(cur)) {
+      if (cur === d.id) {
+        // A loop through d: cut the link into d.
+        delete owner.get(d.id)!.childId;
+        parentOf.delete(d.id);
+        break;
+      }
+      if (seen.has(cur)) break; // a loop above d, cut when its own members are visited
+      seen.add(cur);
+    }
+  }
+  return out.length ? out : undefined;
 }

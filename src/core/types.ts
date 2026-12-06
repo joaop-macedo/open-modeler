@@ -290,6 +290,88 @@ export interface BusinessProcess {
   usage: { modelId: Id; entityId: Id; ops: string }[];
 }
 
+// --- BPMN process diagrams ---------------------------------------------------------------------
+
+export type BpmnNodeKind =
+  | 'startEvent' | 'intermediateEvent' | 'endEvent'
+  | 'task' | 'userTask' | 'serviceTask' | 'scriptTask' | 'manualTask' | 'businessRuleTask' | 'sendTask' | 'receiveTask' | 'subProcess'
+  | 'exclusiveGateway' | 'parallelGateway' | 'inclusiveGateway' | 'eventBasedGateway'
+  | 'dataObject' | 'dataStore' | 'annotation';
+export const BPMN_NODE_KINDS: BpmnNodeKind[] = [
+  'startEvent', 'intermediateEvent', 'endEvent',
+  'task', 'userTask', 'serviceTask', 'scriptTask', 'manualTask', 'businessRuleTask', 'sendTask', 'receiveTask', 'subProcess',
+  'exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway',
+  'dataObject', 'dataStore', 'annotation',
+];
+export type BpmnEventDef = 'message' | 'timer' | 'error' | 'signal' | 'escalation' | 'conditional' | 'terminate' | 'compensation';
+export const BPMN_EVENT_DEFS: BpmnEventDef[] = ['message', 'timer', 'error', 'signal', 'escalation', 'conditional', 'terminate', 'compensation'];
+
+export interface BpmnNode {
+  id: Id;
+  kind: BpmnNodeKind;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  eventDef?: BpmnEventDef;
+  /** Intermediate events: throwing (true) or catching (absent). */
+  throwing?: boolean;
+  /** Activities: the business process (CRUD matrix row) this activity carries out. */
+  processId?: Id;
+  /** Data objects and data stores: the entities they hold. */
+  entities?: { modelId: Id; entityId: Id }[];
+  documentation?: string;
+  /** Sub-processes: the process diagram holding the content (each diagram belongs to one sub-process at most). */
+  childId?: Id;
+}
+
+export type BpmnFlowKind = 'sequence' | 'message' | 'association' | 'data';
+export const BPMN_FLOW_KINDS: BpmnFlowKind[] = ['sequence', 'message', 'association', 'data'];
+/** Size limits of process diagrams, shared by the editor, the BPMN import and the file loader. */
+export const BPMN_LIMITS = { diagrams: 200, pools: 100, lanes: 50, nodes: 5000, flows: 10000, depth: 20 } as const;
+
+export interface BpmnFlow {
+  id: Id;
+  kind: BpmnFlowKind;
+  /** Node ids; message flows may also start or end at a pool. */
+  sourceId: Id;
+  targetId: Id;
+  name?: string;
+  /** Sequence flows: condition expression (shown as the label when there is no name). */
+  condition?: string;
+  /** Sequence flows: the default path out of an exclusive or inclusive gateway or an activity. */
+  isDefault?: boolean;
+  /** Data associations: what the activity does to the data, letters C, R, U, D. */
+  crud?: string;
+}
+
+export interface BpmnLane {
+  id: Id;
+  name: string;
+  /** Lanes stack from the top of their pool; the heights add up to the pool height. */
+  h: number;
+}
+
+export interface BpmnPool {
+  id: Id;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  lanes: BpmnLane[];
+}
+
+export interface ProcessDiagram {
+  id: Id;
+  name: string;
+  documentation?: string;
+  pools: BpmnPool[];
+  nodes: BpmnNode[];
+  flows: BpmnFlow[];
+}
+
 export interface Domain {
   id: Id;
   name: string;
@@ -370,4 +452,6 @@ export interface ModelDocument {
   rules?: Record<string, 'error' | 'warning' | 'info' | 'off'>;
   processes?: BusinessProcess[];
   propertyDefs?: PropertyDef[];
+  /** BPMN 2.0 process diagrams. */
+  processDiagrams?: ProcessDiagram[];
 }

@@ -23,6 +23,8 @@ import {
   activeModel, activeSubmodel, getState, loadDocument, markSaved, requestFit, setUI, toast, updateDoc, updateModel,
 } from '../state/store';
 import { diagramSvg } from './Diagram';
+import { processSvg } from './BpmnDraw';
+import { diagramOf } from './bpmnActions';
 import {
   AVRO_FILE, CSV_FILE, DBML_FILE, DOCX_FILE, forgetModelHandle, HTML_FILE, JPEG_FILE, JS_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE,
   saveFile, SVG_FILE, svgToImage, svgToPng, TTL_FILE, XSD_FILE, YAML_FILE,
@@ -79,18 +81,26 @@ export async function saveDocument(saveAs = false): Promise<void> {
 
 const tagColors = (): Map<string, string> => new Map(getState().doc.tags.map((t) => [t.name, t.color]));
 
-export async function exportSvg(): Promise<void> {
+/** The diagram on screen as SVG: the open process diagram, or the active submodel of the active model. */
+function shownDiagram(): { svg: string; width: number; height: number; name: string; title: string } {
   const s = getState();
-  const { svg } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
-  await saveFile(`${safeName(activeModel(s).name)}.svg`, svg, SVG_FILE);
+  const process = diagramOf(s.doc, s.ui.processId);
+  if (process) return { ...processSvg(process), name: process.name, title: `${s.doc.name} · ${process.name}` };
+  const model = activeModel(s);
+  const sub = activeSubmodel(s);
+  return { ...diagramSvg(model, sub, s.ui.prefs, tagColors()), name: model.name, title: `${s.doc.name} · ${model.name} · ${sub.name}` };
+}
+
+export async function exportSvg(): Promise<void> {
+  const { svg, name } = shownDiagram();
+  await saveFile(`${safeName(name)}.svg`, svg, SVG_FILE);
 }
 
 export async function exportPng(): Promise<void> {
-  const s = getState();
   try {
-    const { svg, width, height } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
+    const { svg, width, height, name } = shownDiagram();
     const blob = await svgToPng(svg, width, height);
-    await saveFile(`${safeName(activeModel(s).name)}.png`, blob, PNG_FILE);
+    await saveFile(`${safeName(name)}.png`, blob, PNG_FILE);
   } catch (err) {
     toast(`PNG export failed: ${(err as Error).message}`);
   }
@@ -103,6 +113,9 @@ export async function exportReport(options: ReportOptions = {}): Promise<void> {
     for (const m of reportModels(s.doc, options)) {
       if (!m.baselineOf && m.entities.length && m.entities.length <= 400) diagrams[m.id] = diagramSvg(m, mainSubmodel(m), s.ui.prefs, tagColors()).svg;
     }
+  }
+  if (reportWants(options, 'processes')) {
+    for (const d of s.doc.processDiagrams ?? []) if (d.nodes.length && d.nodes.length <= 1500) diagrams[`process:${d.id}`] = processSvg(d).svg;
   }
   await saveFile(`${safeName(options.title || s.doc.name)} - data dictionary.html`, generateReport(s.doc, diagrams, options), HTML_FILE);
 }
@@ -290,11 +303,10 @@ export function pasteClipboard(): void {
 }
 
 export async function exportJpeg(): Promise<void> {
-  const s = getState();
   try {
-    const { svg, width, height } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
+    const { svg, width, height, name } = shownDiagram();
     const blob = await svgToImage(svg, width, height, 'image/jpeg');
-    await saveFile(`${safeName(activeModel(s).name)}.jpg`, blob, JPEG_FILE);
+    await saveFile(`${safeName(name)}.jpg`, blob, JPEG_FILE);
   } catch (err) {
     toast(`JPEG export failed: ${(err as Error).message}`);
   }
@@ -302,10 +314,7 @@ export async function exportJpeg(): Promise<void> {
 
 /** Prints the current diagram alone, scaled to the page (the browser's print dialog can save a PDF). */
 export function printDiagram(): void {
-  const s = getState();
-  const model = activeModel(s);
-  const sub = activeSubmodel(s);
-  const { svg } = diagramSvg(model, sub, s.ui.prefs, tagColors());
+  const { svg, title: heading } = shownDiagram();
   let root = document.getElementById('print-root');
   if (!root) {
     root = document.createElement('div');
@@ -315,7 +324,7 @@ export function printDiagram(): void {
   root.textContent = '';
   const title = document.createElement('div');
   title.className = 'print-title';
-  title.textContent = `${s.doc.name} · ${model.name} · ${sub.name}`;
+  title.textContent = heading;
   root.appendChild(title);
   // The markup comes from renderToStaticMarkup over the model: every model text in it is escaped.
   root.insertAdjacentHTML('beforeend', svg);

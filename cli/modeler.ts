@@ -31,20 +31,28 @@ import { dbmlExport } from '../src/core/dbml';
 import { owlTurtle, xmlSchema } from '../src/core/semantic';
 import { pgSchemaDdl } from '../src/core/pgcatalog';
 import { crudCsv } from '../src/core/process';
+import { bpmnIssues, bpmnIssuesDeep, bpmnXml, decodeXml, diagramParents, importBpmn, processDiagramsInOrder } from '../src/core/bpmn';
+import type { ProcessDiagram } from '../src/core/types';
 import { addAuditColumns, applyDomainChecks, applyScd } from '../src/core/patterns';
 import { connect, DbError } from './db';
 
 const HELP = `modeler <command> [options]
 
-  validate <file.dmj> [--model NAME] [--fail-on error|warning|info]   lint models; exit 2 when problems reach the level (default error)
+  validate <file.dmj> [--model NAME | --process NAME] [--fail-on error|warning|info]
+                                                                      lint models and process diagrams; exit 2 when problems
+                                                                      reach the level (default error)
   ddl      <file.dmj> --model NAME [--drop] [--quote] [--out FILE]    generate the DDL script of a physical model
   diff     <a.dmj> <b.dmj> --model NAME [--target NAME] [--sql]       changes that turn model NAME of b into model NAME of a; exit 2 when any
   drift    <file.dmj> --model NAME --ddl schema.sql [--sql]           compare a physical model with a database DDL dump; exit 2 on drift
   import   <file> [--format F] [--platform P] [--infer] [--out FILE.dmj]
                                                                       reverse engineer a DDL script (F = sql) or a schema file
                                                                       (F = ${INTEROP_FORMATS.map((f) => f.id).join(', ')}); F is guessed when omitted
+  import   <file.bpmn> [--into FILE.dmj] [--out FILE.dmj]             read a BPMN 2.0 process (F = bpmn) into a new document,
+                                                                      or into the document given by --into
   export   <file.dmj> --format csv|stm|jsonschema|dbt|html|avro|mongodb|crud|docx|dbml|xsd|owl [--model NAME] [--out FILE]
+  export   <file.dmj> --format bpmn [--process NAME] [--out FILE]     a process diagram as BPMN 2.0 XML, with its layout
   models   <file.dmj>                                                 list the models in a file
+  processes <file.dmj>                                                list the process diagrams in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
 Live PostgreSQL (needs "npm install pg" next to modeler.mjs; connection from --url or MODELER_DB_URL):
@@ -137,6 +145,24 @@ function pick(doc: ModelDocument, name: string | true | undefined, physical = fa
   return model;
 }
 
+/** A process diagram by name; the only top diagram when no name is given. */
+function pickProcess(doc: ModelDocument, name: string | true | undefined): ProcessDiagram {
+  const all = doc.processDiagrams ?? [];
+  if (!all.length) throw new UsageError('This file has no process diagrams.');
+  if (typeof name !== 'string') {
+    const parents = diagramParents(doc);
+    const tops = all.filter((d) => !parents.has(d.id));
+    if (tops.length === 1) return tops[0];
+    throw new UsageError(`--process is required. Process diagrams: ${all.map((d) => d.name).join(', ')}`);
+  }
+  const d = all.find((x) => x.name === name) ?? all.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (!d) throw new UsageError(`No process diagram named "${name}". Process diagrams: ${all.map((x) => x.name).join(', ')}`);
+  return d;
+}
+
+const looksLikeBpmn = (path: string, head: string): boolean =>
+  /\.bpmn2?$/i.test(path) || (head.includes('http://www.omg.org/spec/BPMN/20100524/MODEL') && /<([\w.-]+:)?definitions[\s>]/.test(head));
+
 function emit(text: string | Uint8Array, out: string | true | undefined): void {
   if (typeof out === 'string') {
     writeFileSync(out, text);
@@ -197,18 +223,41 @@ async function run(argv: string[]): Promise<number> {
       const doc = load(files[0]);
       const level = { error: 0, warning: 1, info: 2 }[String(opt['fail-on'] ?? 'error')];
       if (level === undefined) throw new UsageError('--fail-on must be error, warning or info.');
-      const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
+      if (opt.model && opt.process) throw new UsageError('Give --model or --process, not both.');
+      const models = opt.process ? [] : opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
       let failing = 0;
+      const rank = { error: 0, warning: 1, info: 2 };
       for (const m of models) {
         for (const issue of validateModel(m, doc.rules, { naming: doc.naming, propertyDefs: doc.propertyDefs })) {
-          const rank = { error: 0, warning: 1, info: 2 }[issue.severity];
-          if (rank > level) continue;
+          if (rank[issue.severity] > level) continue;
           failing++;
           emit(`${issue.severity.toUpperCase()}\t${m.name}\t${issue.message}`, undefined);
         }
       }
-      process.stderr.write(`${failing} problem(s) in ${models.length} model(s)\n`);
+      // Process diagrams: all of them, or the one named with the contents of its sub-processes.
+      const one = opt.process ? pickProcess(doc, opt.process) : undefined;
+      const diagrams = opt.model ? [] : one ? [one] : processDiagramsInOrder(doc);
+      for (const d of diagrams) {
+        for (const issue of one ? bpmnIssuesDeep(doc, d) : bpmnIssues(doc, d)) {
+          if (rank[issue.severity] > level) continue;
+          failing++;
+          emit(`${issue.severity.toUpperCase()}\tprocess ${d.name}\t${issue.message}`, undefined);
+        }
+      }
+      process.stderr.write(`${failing} problem(s) in ${models.length} model(s)${diagrams.length ? ` and ${diagrams.length} process diagram(s)` : ''}\n`);
       return failing ? 2 : 0;
+    }
+    case 'processes': {
+      const doc = load(files[0]);
+      const parents = diagramParents(doc);
+      for (const d of processDiagramsInOrder(doc)) {
+        const p = parents.get(d.id);
+        const owner = p ? (doc.processDiagrams ?? []).find((x) => x.id === p.diagramId) : undefined;
+        const node = owner?.nodes.find((n) => n.id === p!.nodeId);
+        emit(`${d.name}\t${d.nodes.length} elements\t${d.flows.length} flows\t${d.pools.length} pools${owner ? `\tcontent of "${node?.name ?? ''}" in ${owner.name}` : ''}`, undefined);
+      }
+      if (!doc.processDiagrams?.length) process.stderr.write('no process diagrams\n');
+      return 0;
     }
     case 'ddl': {
       const doc = load(files[0]);
@@ -294,6 +343,26 @@ async function run(argv: string[]): Promise<number> {
       if (!files[0]) throw new UsageError('Missing input file.');
       const stem = files[0].replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
       const asked = typeof opt.format === 'string' ? opt.format : undefined;
+      if (asked === 'bpmn' || (!asked && looksLikeBpmn(files[0], new TextDecoder().decode(readHead(files[0], 2048))))) {
+        let bytes: Uint8Array;
+        try {
+          bytes = new Uint8Array(readFileSync(files[0]));
+        } catch (err) {
+          throw new UsageError(`Cannot read ${files[0]}: ${(err as Error).message}`);
+        }
+        const doc = typeof opt.into === 'string' ? load(opt.into) : createDocument(stem);
+        let res;
+        try {
+          res = importBpmn(doc, decodeXml(bytes), stem);
+        } catch (err) {
+          throw new UsageError(`${files[0]}: ${(err as Error).message}`);
+        }
+        for (const n of res.notes) process.stderr.write(`note: ${n}\n`);
+        emit(serializeDocument(doc), opt.out);
+        const d = res.diagram;
+        process.stderr.write(`process "${d.name}": ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools${res.diagrams.length > 1 ? `, ${res.diagrams.length - 1} sub-process diagram(s)` : ''} (bpmn)\n`);
+        return 0;
+      }
       const parquet = asked === 'parquet' || (!asked && (/\.parquet$/i.test(files[0]) || isParquetBytes(readHead(files[0], 4))));
       const sql = parquet ? '' : readFileSync(files[0], 'utf8');
       const format = parquet ? 'parquet' : asked ?? (/\.(sql|ddl)$/i.test(files[0]) ? 'sql' : detectInterop(sql, files[0]) ?? 'sql');
@@ -329,6 +398,10 @@ async function run(argv: string[]): Promise<number> {
       const doc = load(files[0]);
       const format = String(opt.format ?? '');
       const model = () => pick(doc, opt.model);
+      if (format === 'bpmn') {
+        emit(bpmnXml(doc, pickProcess(doc, opt.process)), opt.out);
+        return 0;
+      }
       const text =
         format === 'csv' ? dictionaryCsv(doc)
         : format === 'stm' ? stmCsv(doc)
@@ -343,7 +416,7 @@ async function run(argv: string[]): Promise<number> {
         : format === 'crud' ? crudCsv(doc, model())
         : format === 'docx' ? generateDocx(doc, new Date().toISOString().slice(0, 10))
         : null;
-      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud, docx, dbml, xsd or owl.');
+      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud, docx, dbml, xsd, owl or bpmn.');
       emit(text, opt.out);
       return 0;
     }

@@ -71,6 +71,25 @@ $CLI diff $O/sample.dmj $O/cli_dbml.dmj --model Warehouse --target Warehouse > $
 $CLI export $O/sample.dmj --format xsd --model Warehouse --out $O/cli_model.xsd 2>/dev/null; check "export xsd" 0 $? "<xs:keyref" $O/cli_model.xsd
 $CLI export $O/sample.dmj --format owl --model Warehouse --out $O/cli_model.ttl 2>/dev/null; check "export owl" 0 $? "owl:hasKey" $O/cli_model.ttl
 
+# --- 1.1: BPMN process diagrams ------------------------------------------------------------
+$CLI processes $O/sample.dmj > $O/cli_processes.txt 2>/dev/null; check "processes lists diagrams and sub-process contents" 0 $? 'content of "Pick and pack" in Order to Cash' $O/cli_processes.txt
+$CLI export $O/sample.dmj --format bpmn --out $O/cli_order.bpmn 2>/dev/null; check "export bpmn (the only top diagram)" 0 $? "<bpmn:collaboration" $O/cli_order.bpmn
+python3 -c "
+from lxml import etree; import sys
+s = etree.XMLSchema(etree.parse('tests/fixtures/bpmn-xsd/BPMN20.xsd'))
+sys.exit(0 if s.validate(etree.parse('$O/cli_order.bpmn')) else 1)"; check "exported bpmn validates against the OMG schema" 0 $?
+$CLI export $O/sample.dmj --format bpmn --process "pick and pack" > $O/cli_pick.bpmn 2>/dev/null; check "export bpmn of a sub-process content, name in any case" 0 $? 'name="Pick items"' $O/cli_pick.bpmn
+$CLI export $O/sample.dmj --format bpmn --process nosuch > /dev/null 2> $O/cli_err.txt; check "export bpmn: unknown diagram" 1 $? "No process diagram named" $O/cli_err.txt
+$CLI import $O/cli_order.bpmn --out $O/cli_bpmn.dmj 2> $O/cli_err.txt; check "import bpmn into a new document" 0 $? '"Order to Cash": 10 elements, 13 flows, 2 pools, 1 sub-process diagram(s) (bpmn)' $O/cli_err.txt
+$CLI import $O/cli_order.bpmn --into $O/sample.dmj --out $O/cli_into.dmj 2> /dev/null; check "import bpmn into an existing document" 0 $?
+$CLI processes $O/cli_into.dmj > $O/cli_processes.txt 2>/dev/null; check "the imported diagram gets a free name" 0 $? "Order to Cash 2" $O/cli_processes.txt
+$CLI validate $O/cli_into.dmj --process "Order to Cash 2" --fail-on info > $O/cli_validate.txt 2>/dev/null; check "validate one process diagram" 2 $? "uses data but is not linked to a business process" $O/cli_validate.txt
+$CLI validate $O/cli_into.dmj --model Warehouse --process x > /dev/null 2> $O/cli_err.txt; check "validate: --model and --process together are refused" 1 $? "not both" $O/cli_err.txt
+$CLI import tests/fixtures/bpmn-corpus/vendor__signavio-complex-no-extensions.bpmn --out $O/cli_signavio.dmj 2> $O/cli_err.txt; check "import a Signavio file (format from the content)" 0 $? "17 pools, 1 sub-process diagram(s) (bpmn)" $O/cli_err.txt
+$CLI import tests/fixtures/bpmn-corpus/error__not-bpmn.bpmn > /dev/null 2> $O/cli_err.txt; check "a file that is not BPMN is a clear error" 1 $? "Not a BPMN 2.0 file" $O/cli_err.txt
+printf '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaaaaaa">]><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL">&a;</definitions>' > $O/cli_bomb.bpmn
+$CLI import $O/cli_bomb.bpmn > /dev/null 2> $O/cli_err.txt; check "DOCTYPE and entities are refused" 1 $? "DOCTYPE and entity declarations are not allowed" $O/cli_err.txt
+
 # --- 0.4: live PostgreSQL (embedded server, real driver) -------------------------------------
 PORT=54377
 node scripts/pg_server.mjs $PORT > $O/pg_server.log 2>&1 &

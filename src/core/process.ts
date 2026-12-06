@@ -17,6 +17,7 @@ export function addProcess(doc: ModelDocument, name = 'Process'): BusinessProces
 export function deleteProcess(doc: ModelDocument, id: Id): void {
   doc.processes = (doc.processes ?? []).filter((p) => p.id !== id);
   if (!doc.processes.length) delete doc.processes;
+  for (const d of doc.processDiagrams ?? []) for (const n of d.nodes) if (n.processId === id) delete n.processId;
 }
 
 export const cellOps = (process: BusinessProcess, modelId: Id, entityId: Id): string =>
@@ -78,5 +79,14 @@ export function crudCsv(doc: ModelDocument, model: DataModel): string {
 export function pruneProcesses(doc: ModelDocument): void {
   for (const p of doc.processes ?? []) {
     p.usage = p.usage.filter((u) => doc.models.find((m) => m.id === u.modelId)?.entities.some((e) => e.id === u.entityId));
+  }
+  // Data objects and stores of process diagrams that pointed at deleted entities.
+  const keys = new Set(doc.models.flatMap((m) => m.entities.map((e) => `${m.id}|${e.id}`)));
+  for (const d of doc.processDiagrams ?? []) {
+    for (const n of d.nodes) {
+      if (!n.entities) continue;
+      n.entities = n.entities.filter((r) => keys.has(`${r.modelId}|${r.entityId}`));
+      if (!n.entities.length) delete n.entities;
+    }
   }
 }

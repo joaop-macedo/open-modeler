@@ -177,6 +177,52 @@ var SCHEMA_OBJECT_KINDS = [
 	"grant",
 	"other"
 ];
+var BPMN_NODE_KINDS = [
+	"startEvent",
+	"intermediateEvent",
+	"endEvent",
+	"task",
+	"userTask",
+	"serviceTask",
+	"scriptTask",
+	"manualTask",
+	"businessRuleTask",
+	"sendTask",
+	"receiveTask",
+	"subProcess",
+	"exclusiveGateway",
+	"parallelGateway",
+	"inclusiveGateway",
+	"eventBasedGateway",
+	"dataObject",
+	"dataStore",
+	"annotation"
+];
+var BPMN_EVENT_DEFS = [
+	"message",
+	"timer",
+	"error",
+	"signal",
+	"escalation",
+	"conditional",
+	"terminate",
+	"compensation"
+];
+var BPMN_FLOW_KINDS = [
+	"sequence",
+	"message",
+	"association",
+	"data"
+];
+/** Size limits of process diagrams, shared by the editor, the BPMN import and the file loader. */
+var BPMN_LIMITS = {
+	diagrams: 200,
+	pools: 100,
+	lanes: 50,
+	nodes: 5e3,
+	flows: 1e4,
+	depth: 20
+};
 var PROPERTY_TYPES = [
 	"text",
 	"number",
@@ -1674,17 +1720,17 @@ function roleStatements(sql, roles, entity) {
 // src/core/util.ts
 var B36 = Array.from({ length: 256 }, (_, b) => b.toString(36).padStart(2, "0"));
 var pool = /* @__PURE__ */ new Uint8Array(0);
-var poolAt = 0;
+var poolAt$1 = 0;
 /** Random 16-character id. Random bytes are drawn from the system generator 4 KB at a time. */
 function uid() {
-	if (poolAt + 8 > pool.length) {
+	if (poolAt$1 + 8 > pool.length) {
 		pool = /* @__PURE__ */ new Uint8Array(4096);
 		globalThis.crypto.getRandomValues(pool);
-		poolAt = 0;
+		poolAt$1 = 0;
 	}
 	let s = "";
-	for (let k = 0; k < 8; k++) s += B36[pool[poolAt + k]];
-	poolAt += 8;
+	for (let k = 0; k < 8; k++) s += B36[pool[poolAt$1 + k]];
+	poolAt$1 += 8;
 	return s;
 }
 /** Names in use (case-insensitive), for handing out unique names in a loop in constant time. */
@@ -4122,8 +4168,157 @@ function parseDocument$1(text) {
 		mappings,
 		rules,
 		processes: processes.length ? processes : void 0,
-		propertyDefs: propertyDefs.length ? propertyDefs : void 0
+		propertyDefs: propertyDefs.length ? propertyDefs : void 0,
+		processDiagrams: parseProcessDiagrams(raw.processDiagrams, processes, hasAttr)
 	};
+}
+/** BPMN diagrams: every element checked, links to entities and business processes verified. */
+function parseProcessDiagrams(v, processes, hasEntity) {
+	const out = [];
+	const procIds = new Set(processes.map((p) => p.id));
+	const diagramIds = /* @__PURE__ */ new Set();
+	const C = 1e6;
+	for (const raw of arr(v, BPMN_LIMITS.diagrams)) {
+		if (!isObj$1(raw) || typeof raw.name !== "string") continue;
+		let diagramId = id(raw.id);
+		while (diagramIds.has(diagramId)) diagramId = uid();
+		diagramIds.add(diagramId);
+		const seen = /* @__PURE__ */ new Set([diagramId]);
+		const fresh = (x) => {
+			let k = id(x);
+			while (seen.has(k)) k = uid();
+			seen.add(k);
+			return k;
+		};
+		const pools = [];
+		for (const p of arr(raw.pools, BPMN_LIMITS.pools)) {
+			if (!isObj$1(p)) continue;
+			const pool = {
+				id: fresh(p.id),
+				name: str$1(p.name, 255),
+				x: coord(p.x, -1e6, C, 0),
+				y: coord(p.y, -1e6, C, 0),
+				w: coord(p.w, 200, C, 900),
+				h: coord(p.h, 60, C, 240),
+				lanes: []
+			};
+			const lanes = arr(p.lanes, BPMN_LIMITS.lanes).filter(isObj$1).map((l) => ({
+				id: fresh(l.id),
+				name: str$1(l.name, 255),
+				h: coord(l.h, 20, C, 100)
+			}));
+			if (lanes.length) {
+				const total = lanes.reduce((s2, l) => s2 + l.h, 0);
+				let used = 0;
+				pool.lanes = lanes.map((l, i) => {
+					const h = i === lanes.length - 1 ? pool.h - used : Math.max(20, Math.round(l.h / total * pool.h));
+					used += h;
+					return {
+						...l,
+						h
+					};
+				});
+			}
+			pools.push(pool);
+		}
+		const nodes = [];
+		for (const n of arr(raw.nodes, BPMN_LIMITS.nodes)) {
+			if (!isObj$1(n)) continue;
+			const kind = BPMN_NODE_KINDS.includes(n.kind) ? n.kind : null;
+			if (!kind) continue;
+			const node = {
+				id: fresh(n.id),
+				kind,
+				name: str$1(n.name, 2e3),
+				x: coord(n.x, -1e6, C, 0),
+				y: coord(n.y, -1e6, C, 0),
+				w: coord(n.w, 10, 1e4, 100),
+				h: coord(n.h, 10, 1e4, 80)
+			};
+			if (BPMN_EVENT_DEFS.includes(n.eventDef) && [
+				"startEvent",
+				"intermediateEvent",
+				"endEvent"
+			].includes(kind)) node.eventDef = n.eventDef;
+			if (n.throwing === true && kind === "intermediateEvent") node.throwing = true;
+			const pid = optId(n.processId);
+			if (pid && procIds.has(pid)) node.processId = pid;
+			const refs = arr(n.entities, 200).filter(isObj$1).map((r) => ({
+				modelId: str$1(r.modelId, 64),
+				entityId: str$1(r.entityId, 64)
+			})).filter((r, i, all) => hasEntity(r.modelId, r.entityId) && all.findIndex((x) => x.modelId === r.modelId && x.entityId === r.entityId) === i);
+			if (refs.length && (kind === "dataObject" || kind === "dataStore")) node.entities = refs;
+			const documentation = optStr(n.documentation, 2e4);
+			if (documentation) node.documentation = documentation;
+			const childId = optId(n.childId);
+			if (childId && kind === "subProcess") node.childId = childId;
+			nodes.push(node);
+		}
+		const ends = /* @__PURE__ */ new Set([...nodes.map((n) => n.id), ...pools.map((p) => p.id)]);
+		const flows = [];
+		for (const f of arr(raw.flows, BPMN_LIMITS.flows)) {
+			if (!isObj$1(f)) continue;
+			const kind = BPMN_FLOW_KINDS.includes(f.kind) ? f.kind : null;
+			const sourceId = str$1(f.sourceId, 64);
+			const targetId = str$1(f.targetId, 64);
+			if (!kind || !ends.has(sourceId) || !ends.has(targetId) || sourceId === targetId) continue;
+			const flow = {
+				id: fresh(f.id),
+				kind,
+				sourceId,
+				targetId
+			};
+			const name = optStr(f.name, 1e3);
+			if (name) flow.name = name;
+			if (kind === "sequence") {
+				const cond = optStr(f.condition, 4e3);
+				if (cond) flow.condition = cond;
+				if (f.isDefault === true && !flows.some((g) => g.kind === "sequence" && g.sourceId === sourceId && g.isDefault)) {
+					flow.isDefault = true;
+					delete flow.condition;
+				}
+			}
+			if (kind === "data") {
+				const crud = typeof f.crud === "string" ? [..."CRUD"].filter((l) => f.crud.toUpperCase().includes(l)).join("") : "";
+				if (crud) flow.crud = crud;
+			}
+			flows.push(flow);
+		}
+		const diagram = {
+			id: diagramId,
+			name: str$1(raw.name, 255) || "Process",
+			pools,
+			nodes,
+			flows
+		};
+		const documentation = optStr(raw.documentation, 2e4);
+		if (documentation) diagram.documentation = documentation;
+		out.push(diagram);
+	}
+	const ids = new Set(out.map((d) => d.id));
+	const owner = /* @__PURE__ */ new Map();
+	const parentOf = /* @__PURE__ */ new Map();
+	for (const d of out) for (const n of d.nodes) {
+		if (!n.childId) continue;
+		if (!ids.has(n.childId) || n.childId === d.id || owner.has(n.childId)) delete n.childId;
+		else {
+			owner.set(n.childId, n);
+			parentOf.set(n.childId, d.id);
+		}
+	}
+	for (const d of out) {
+		const seen = /* @__PURE__ */ new Set([d.id]);
+		for (let cur = parentOf.get(d.id); cur; cur = parentOf.get(cur)) {
+			if (cur === d.id) {
+				delete owner.get(d.id).childId;
+				parentOf.delete(d.id);
+				break;
+			}
+			if (seen.has(cur)) break;
+			seen.add(cur);
+		}
+	}
+	return out.length ? out : void 0;
 }
 // src/core/layout.ts
 var DEFAULT_DISPLAY = {
@@ -5020,6 +5215,1413 @@ function deriveModel(doc, source, kind, platform, name, options = {}) {
 	}
 	return target;
 }
+// src/core/process.ts
+var CRUD_LETTERS = [
+	"C",
+	"R",
+	"U",
+	"D"
+];
+var normalizeOps = (ops) => CRUD_LETTERS.filter((l) => ops.toUpperCase().includes(l)).join("");
+function addProcess(doc, name = "Process") {
+	const process = {
+		id: uid(),
+		name: uniqueName(name, (doc.processes ?? []).map((p) => p.name), " "),
+		usage: []
+	};
+	(doc.processes ??= []).push(process);
+	return process;
+}
+var cellOps = (process, modelId, entityId) => process.usage.find((u) => u.modelId === modelId && u.entityId === entityId)?.ops ?? "";
+/** The matrix as CSV: one row per process, one column per entity. */
+function crudCsv(doc, model) {
+	const entities = model.entities.filter((e) => e.kind === "table");
+	const rows = [[
+		"Process",
+		"Description",
+		...entities.map((e) => e.name)
+	]];
+	for (const p of doc.processes ?? []) rows.push([
+		p.name,
+		p.description ?? "",
+		...entities.map((e) => cellOps(p, model.id, e.id))
+	]);
+	return "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+// src/core/bpmn.ts
+var BPMN_META = {
+	startEvent: {
+		label: "Start event",
+		group: "event",
+		w: 36,
+		h: 36
+	},
+	intermediateEvent: {
+		label: "Intermediate event",
+		group: "event",
+		w: 36,
+		h: 36
+	},
+	endEvent: {
+		label: "End event",
+		group: "event",
+		w: 36,
+		h: 36
+	},
+	task: {
+		label: "Task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	userTask: {
+		label: "User task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	serviceTask: {
+		label: "Service task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	scriptTask: {
+		label: "Script task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	manualTask: {
+		label: "Manual task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	businessRuleTask: {
+		label: "Business rule task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	sendTask: {
+		label: "Send task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	receiveTask: {
+		label: "Receive task",
+		group: "activity",
+		w: 110,
+		h: 80
+	},
+	subProcess: {
+		label: "Sub-process",
+		group: "activity",
+		w: 120,
+		h: 90
+	},
+	exclusiveGateway: {
+		label: "Exclusive gateway",
+		group: "gateway",
+		w: 50,
+		h: 50
+	},
+	parallelGateway: {
+		label: "Parallel gateway",
+		group: "gateway",
+		w: 50,
+		h: 50
+	},
+	inclusiveGateway: {
+		label: "Inclusive gateway",
+		group: "gateway",
+		w: 50,
+		h: 50
+	},
+	eventBasedGateway: {
+		label: "Event-based gateway",
+		group: "gateway",
+		w: 50,
+		h: 50
+	},
+	dataObject: {
+		label: "Data object",
+		group: "data",
+		w: 36,
+		h: 50
+	},
+	dataStore: {
+		label: "Data store",
+		group: "data",
+		w: 50,
+		h: 50
+	},
+	annotation: {
+		label: "Text annotation",
+		group: "artifact",
+		w: 120,
+		h: 50
+	}
+};
+var FLOW_LABEL = {
+	sequence: "Sequence flow",
+	message: "Message flow",
+	association: "Association",
+	data: "Data association"
+};
+var MAX_NODES = BPMN_LIMITS.nodes;
+var MAX_FLOWS = BPMN_LIMITS.flows;
+var MAX_POOLS = BPMN_LIMITS.pools;
+var groupOf = (k) => BPMN_META[k].group;
+var isActivity = (k) => groupOf(k) === "activity";
+var isEvent = (k) => groupOf(k) === "event";
+var isGateway = (k) => groupOf(k) === "gateway";
+var isData = (k) => groupOf(k) === "data";
+/** Events, activities and gateways: the elements sequence flows connect. */
+var isFlowNode = (k) => isEvent(k) || isActivity(k) || isGateway(k);
+var isThrowing = (n) => n.kind === "endEvent" || n.kind === "intermediateEvent" && !!n.throwing;
+var isCatching = (n) => n.kind === "startEvent" || n.kind === "intermediateEvent" && !n.throwing;
+/**
+* Why BPMN does not allow a flow between these ends (undefined when it does). Used by the checks
+* and by the XML export, which leaves such flows out. `s`/`t` are undefined for pools.
+*/
+function flowProblem(kind, s, t) {
+	switch (kind) {
+		case "sequence":
+			if (!s || !t || !isFlowNode(s.kind) || !isFlowNode(t.kind)) return "a sequence flow connects events, activities and gateways";
+			return;
+		case "message":
+			for (const n of [s, t]) if (n && !isActivity(n.kind) && !isEvent(n.kind)) return "a message flow connects pools, events and activities";
+			return;
+		case "association":
+			if (!s || !t) return "an association links two elements, not pools";
+			return;
+		case "data": {
+			if (!s || !t) return "a data association connects data to an activity or an event";
+			const input = isData(s.kind);
+			const other = input ? t : s;
+			if (isData(other.kind) || !(isActivity(other.kind) || isEvent(other.kind)) || !(input || isData(t.kind))) return "a data association connects data to an activity or an event";
+			if (isEvent(other.kind) && input && !isThrowing(other)) return "only throwing events take data in";
+			if (isEvent(other.kind) && !input && !isCatching(other)) return "only catching events give data out";
+			return;
+		}
+	}
+}
+var center = (r) => ({
+	x: r.x + r.w / 2,
+	y: r.y + r.h / 2
+});
+var inside = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+/** Lane rectangles of a pool, top to bottom. */
+function laneRects(pool) {
+	let y = pool.y;
+	return pool.lanes.map((lane) => {
+		const r = {
+			x: pool.x + 30,
+			y,
+			w: pool.w - 30,
+			h: lane.h,
+			lane
+		};
+		y += lane.h;
+		return r;
+	});
+}
+function poolAt(d, p) {
+	return d.pools.find((pool) => inside(p, pool));
+}
+var poolOfNode = (d, n) => poolAt(d, center(n));
+function laneOfNode(d, n) {
+	const pool = poolOfNode(d, n);
+	if (!pool) return void 0;
+	const c = center(n);
+	const hit = laneRects(pool).find((r) => c.y >= r.y && c.y <= r.y + r.h);
+	return hit ? {
+		pool,
+		lane: hit.lane
+	} : void 0;
+}
+function elementRect(d, id) {
+	return d.nodes.find((n) => n.id === id) ?? d.pools.find((p) => p.id === id);
+}
+/** Point where the line from the centre of `r` towards `toward` leaves the rectangle. */
+function clip(r, toward) {
+	const c = center(r);
+	const dx = toward.x - c.x;
+	const dy = toward.y - c.y;
+	if (!dx && !dy) return c;
+	const sx = dx ? r.w / 2 / Math.abs(dx) : 1e400;
+	const sy = dy ? r.h / 2 / Math.abs(dy) : 1e400;
+	const s = Math.min(sx, sy);
+	return {
+		x: c.x + dx * s,
+		y: c.y + dy * s
+	};
+}
+function routeIndex(d) {
+	const rect = /* @__PURE__ */ new Map();
+	for (const p of d.pools) rect.set(p.id, p);
+	for (const n of d.nodes) rect.set(n.id, n);
+	return {
+		rect,
+		pools: new Set(d.pools.map((p) => p.id))
+	};
+}
+/** The drawn path of a flow: orthogonal for sequence and message flows, straight for associations. */
+function flowRoute(d, f, idx) {
+	const a = idx ? idx.rect.get(f.sourceId) : elementRect(d, f.sourceId);
+	const b = idx ? idx.rect.get(f.targetId) : elementRect(d, f.targetId);
+	if (!a || !b) return [];
+	const aPool = idx ? idx.pools.has(f.sourceId) : d.pools.some((p) => p.id === f.sourceId);
+	const bPool = idx ? idx.pools.has(f.targetId) : d.pools.some((p) => p.id === f.targetId);
+	const gw = (r, pool) => !pool && "kind" in r && isGateway(r.kind);
+	return routeBetween(f.kind, a, b, aPool, bPool, gw(a, aPool), gw(b, bPool));
+}
+/**
+* The path between two shapes; `aPool`/`bPool` say whether an end is a whole pool. A branch out of
+* a gateway to a shape on another row leaves by the gateway's top or bottom corner and turns once;
+* a branch into a gateway arrives at its top or bottom corner the same way.
+*/
+function routeBetween(kind, a, b, aPool, bPool, aGateway = false, bGateway = false) {
+	if (kind === "association" || kind === "data") return [clip(a, center(b)), clip(b, center(a))];
+	if (aPool !== bPool) {
+		const node = aPool ? b : a;
+		const pool = aPool ? a : b;
+		const x = Math.min(Math.max(center(node).x, pool.x + 30 + 5), pool.x + pool.w - 5);
+		const down = pool.y >= node.y + node.h / 2;
+		const nodePt = {
+			x,
+			y: down ? node.y + node.h : node.y
+		};
+		const poolPt = {
+			x,
+			y: down ? pool.y : pool.y + pool.h
+		};
+		return aPool ? [poolPt, nodePt] : [nodePt, poolPt];
+	}
+	const ac = center(a);
+	const bc = center(b);
+	const hGap = b.x > a.x + a.w || b.x + b.w < a.x;
+	const vGap = b.y > a.y + a.h || b.y + b.h < a.y;
+	if (kind === "sequence" && hGap && vGap && (aGateway || bGateway)) {
+		const right = bc.x >= ac.x;
+		const down = bc.y >= ac.y;
+		if (aGateway) return [
+			{
+				x: ac.x,
+				y: down ? a.y + a.h : a.y
+			},
+			{
+				x: ac.x,
+				y: bc.y
+			},
+			{
+				x: right ? b.x : b.x + b.w,
+				y: bc.y
+			}
+		];
+		return [
+			{
+				x: right ? a.x + a.w : a.x,
+				y: ac.y
+			},
+			{
+				x: bc.x,
+				y: ac.y
+			},
+			{
+				x: bc.x,
+				y: down ? b.y : b.y + b.h
+			}
+		];
+	}
+	if (kind === "message" ? hGap && !vGap : hGap || !vGap) {
+		const right = bc.x >= ac.x;
+		const s = {
+			x: right ? a.x + a.w : a.x,
+			y: ac.y
+		};
+		const e = {
+			x: right ? b.x : b.x + b.w,
+			y: bc.y
+		};
+		if (Math.abs(s.y - e.y) < .5) return [s, e];
+		const mx = (s.x + e.x) / 2;
+		return [
+			s,
+			{
+				x: mx,
+				y: s.y
+			},
+			{
+				x: mx,
+				y: e.y
+			},
+			e
+		];
+	}
+	const down = bc.y >= ac.y;
+	const s = {
+		x: ac.x,
+		y: down ? a.y + a.h : a.y
+	};
+	const e = {
+		x: bc.x,
+		y: down ? b.y : b.y + b.h
+	};
+	if (Math.abs(s.x - e.x) < .5) return [s, e];
+	const my = (s.y + e.y) / 2;
+	return [
+		s,
+		{
+			x: s.x,
+			y: my
+		},
+		{
+			x: e.x,
+			y: my
+		},
+		e
+	];
+}
+/** For each diagram that holds the content of a sub-process: that sub-process and its diagram. */
+function diagramParents(doc) {
+	const out = /* @__PURE__ */ new Map();
+	const ids = new Set((doc.processDiagrams ?? []).map((d) => d.id));
+	for (const d of doc.processDiagrams ?? []) for (const n of d.nodes) if (n.childId && n.childId !== d.id && ids.has(n.childId) && !out.has(n.childId)) out.set(n.childId, {
+		diagramId: d.id,
+		nodeId: n.id
+	});
+	return out;
+}
+/** A diagram followed by every diagram below it (sub-process contents, depth first), each once. */
+function diagramTree(doc, rootId) {
+	const byId = new Map((doc.processDiagrams ?? []).map((d) => [d.id, d]));
+	const out = [];
+	const seen = /* @__PURE__ */ new Set();
+	const visit = (id, depth) => {
+		const d = byId.get(id);
+		if (!d || seen.has(id) || depth > BPMN_LIMITS.depth) return;
+		seen.add(id);
+		out.push(d);
+		for (const n of d.nodes) if (n.childId) visit(n.childId, depth + 1);
+	};
+	visit(rootId, 0);
+	return out;
+}
+/** Sets the lanes of a pool; their heights are scaled to fill the pool exactly. */
+function setLanes(pool, lanes) {
+	const clean = lanes.filter((l) => l.name.trim() || l.h > 0).slice(0, BPMN_LIMITS.lanes);
+	if (!clean.length) {
+		pool.lanes = [];
+		return;
+	}
+	const total = clean.reduce((s, l) => s + Math.max(l.h, 20), 0);
+	let used = 0;
+	pool.lanes = clean.map((l, i) => {
+		const h = i === clean.length - 1 ? pool.h - used : Math.max(20, Math.round(Math.max(l.h, 20) / total * pool.h));
+		used += h;
+		return {
+			id: l.id ?? uid(),
+			name: l.name.trim().slice(0, 255),
+			h
+		};
+	});
+}
+/** Checks of a diagram and of the contents of its sub-processes, the latter marked with their diagram. */
+function bpmnIssuesDeep(doc, d) {
+	const out = [];
+	for (const x of diagramTree(doc, d.id)) for (const i of bpmnIssues(doc, x)) out.push(x.id === d.id ? i : {
+		...i,
+		diagramId: x.id,
+		message: `${x.name}: ${i.message}`
+	});
+	return out;
+}
+/** Process diagrams in reading order: each top diagram followed by its sub-process contents. */
+function processDiagramsInOrder(doc) {
+	const parents = diagramParents(doc);
+	const out = [];
+	const seen = /* @__PURE__ */ new Set();
+	for (const d of doc.processDiagrams ?? []) {
+		if (parents.has(d.id)) continue;
+		for (const x of diagramTree(doc, d.id)) if (!seen.has(x.id)) {
+			seen.add(x.id);
+			out.push(x);
+		}
+	}
+	for (const d of doc.processDiagrams ?? []) if (!seen.has(d.id)) out.push(d);
+	return out;
+}
+var label = (n) => `${BPMN_META[n.kind].label}${n.name.trim() ? ` "${n.name.trim()}"` : ""}`;
+/** BPMN modeling rules: well-formed flows, start and end events, gateway paths, links to data and processes. */
+function bpmnIssues(doc, d) {
+	const out = [];
+	const add = (severity, message, elementId) => out.push({
+		severity,
+		message,
+		elementId
+	});
+	const byId = new Map(d.nodes.map((n) => [n.id, n]));
+	const pools = new Map(d.pools.map((p) => [p.id, p]));
+	const poolOf = new Map(d.nodes.map((n) => [n.id, poolOfNode(d, n)]));
+	const procIds = new Set((doc.processes ?? []).map((p) => p.id));
+	const entityKeys = new Set(doc.models.flatMap((m) => m.entities.map((e) => `${m.id}|${e.id}`)));
+	const seq = d.flows.filter((f) => f.kind === "sequence");
+	const incMap = /* @__PURE__ */ new Map();
+	const outMap = /* @__PURE__ */ new Map();
+	for (const f of seq) {
+		(incMap.get(f.targetId) ?? incMap.set(f.targetId, []).get(f.targetId)).push(f);
+		(outMap.get(f.sourceId) ?? outMap.set(f.sourceId, []).get(f.sourceId)).push(f);
+	}
+	const usesData = /* @__PURE__ */ new Set();
+	for (const f of d.flows) if (f.kind === "data") usesData.add(f.sourceId).add(f.targetId);
+	const inc = (id) => incMap.get(id) ?? [];
+	const outg = (id) => outMap.get(id) ?? [];
+	for (const f of d.flows) {
+		if (!byId.has(f.sourceId) && !pools.has(f.sourceId) || !byId.has(f.targetId) && !pools.has(f.targetId)) {
+			add("error", `${FLOW_LABEL[f.kind]} "${f.name ?? f.id}" has a missing end.`, f.id);
+			continue;
+		}
+		const problem = flowProblem(f.kind, byId.get(f.sourceId), byId.get(f.targetId));
+		if (problem) add("error", `${FLOW_LABEL[f.kind]} ${f.name?.trim() ? `"${f.name.trim()}" ` : ""}is not allowed here: ${problem}. It is left out of BPMN exports.`, f.id);
+	}
+	const groups = /* @__PURE__ */ new Map();
+	for (const n of d.nodes) {
+		if (!isFlowNode(n.kind)) continue;
+		const p = poolOf.get(n.id);
+		if (d.pools.length && !p) add("error", `${label(n)} lies outside every pool: move it into a pool.`, n.id);
+		const key = p?.id ?? "";
+		groups.set(key, [...groups.get(key) ?? [], n]);
+	}
+	for (const [key, nodes] of groups) {
+		const where = key ? `Pool "${pools.get(key).name}"` : `Process "${d.name}"`;
+		if (!nodes.some((n) => n.kind === "startEvent")) add("warning", `${where} has no start event.`, key || void 0);
+		if (!nodes.some((n) => n.kind === "endEvent")) add("warning", `${where} has no end event.`, key || void 0);
+	}
+	for (const n of d.nodes) {
+		if (!isFlowNode(n.kind)) continue;
+		const i = inc(n.id);
+		const o = outg(n.id);
+		if (n.kind === "startEvent" && i.length) add("error", `${label(n)} has an incoming sequence flow.`, n.id);
+		if (n.kind === "endEvent" && o.length) add("error", `${label(n)} has an outgoing sequence flow.`, n.id);
+		if (n.kind !== "startEvent" && !i.length) add("warning", `${label(n)} has no incoming sequence flow.`, n.id);
+		if (n.kind !== "endEvent" && !o.length) add("warning", `${label(n)} has no outgoing sequence flow.`, n.id);
+		if (isActivity(n.kind) && !n.name.trim()) add("info", "An activity has no name.", n.id);
+		const defaults = o.filter((f) => f.isDefault);
+		if (defaults.length > 1) add("error", `${label(n)} has ${defaults.length} default flows; one at most.`, n.id);
+		if (defaults.length && !(isActivity(n.kind) || n.kind === "exclusiveGateway" || n.kind === "inclusiveGateway")) add("warning", `${label(n)}: only activities and exclusive or inclusive gateways have a default flow.`, n.id);
+		if ((n.kind === "exclusiveGateway" || n.kind === "inclusiveGateway") && o.length > 1) {
+			for (const f of o) if (!f.condition?.trim() && !f.isDefault) {
+				const target = byId.get(f.targetId);
+				add("warning", `${label(n)}: the flow to ${target ? label(target) : "its target"} has no condition and is not the default.`, f.id);
+			}
+		}
+		if (n.kind === "parallelGateway" && o.some((f) => f.condition?.trim())) add("warning", `${label(n)}: conditions on the flows out of a parallel gateway are ignored.`, n.id);
+		if (n.kind === "eventBasedGateway") for (const f of o) {
+			const t = byId.get(f.targetId);
+			if (t && !(t.kind === "receiveTask" || t.kind === "intermediateEvent" && !t.throwing)) add("error", `${label(n)} must lead to catching intermediate events or receive tasks, not to ${label(t)}.`, f.id);
+		}
+		if (isActivity(n.kind)) {
+			if (n.processId && !procIds.has(n.processId)) add("warning", `${label(n)} is linked to a business process that no longer exists.`, n.id);
+			else if (usesData.has(n.id) && !n.processId) add("info", `${label(n)} uses data but is not linked to a business process, so its data use does not reach the CRUD matrix.`, n.id);
+		}
+	}
+	for (const f of seq) {
+		const sp = byId.has(f.sourceId) ? poolOf.get(f.sourceId) : void 0;
+		const tp = byId.has(f.targetId) ? poolOf.get(f.targetId) : void 0;
+		if (sp && tp && sp.id !== tp.id) add("error", `A sequence flow crosses from pool "${sp.name}" to pool "${tp.name}"; use a message flow.`, f.id);
+	}
+	for (const f of d.flows) {
+		if (f.kind !== "message") continue;
+		const sp = pools.get(f.sourceId) ?? (byId.has(f.sourceId) ? poolOf.get(f.sourceId) : void 0);
+		const tp = pools.get(f.targetId) ?? (byId.has(f.targetId) ? poolOf.get(f.targetId) : void 0);
+		if (!sp || !tp) add("error", "A message flow must connect two pools (or elements in two pools).", f.id);
+		else if (sp.id === tp.id) add("error", `A message flow stays inside pool "${sp.name}"; use a sequence flow.`, f.id);
+	}
+	if (d.pools.length && diagramParents(doc).has(d.id)) add("warning", "This diagram is the content of a sub-process: its pools and message flows are not written to BPMN files.");
+	for (const n of d.nodes) {
+		if (!isData(n.kind)) continue;
+		const refs = n.entities ?? [];
+		const missing = refs.filter((r) => !entityKeys.has(`${r.modelId}|${r.entityId}`));
+		if (missing.length) add("warning", `${label(n)} refers to ${missing.length} entit${missing.length === 1 ? "y" : "ies"} that no longer exist.`, n.id);
+		else if (!refs.length) add("info", `${label(n)} is not linked to an entity of a data model.`, n.id);
+	}
+	return out;
+}
+/** One row per activity, for reports. */
+function processActivities(doc, d) {
+	const byId = new Map(d.nodes.map((n) => [n.id, n]));
+	const entityName = (modelId, entityId) => doc.models.find((m) => m.id === modelId)?.entities.find((e) => e.id === entityId)?.name;
+	return d.nodes.filter((n) => isActivity(n.kind)).sort((a, b) => a.y - b.y || a.x - b.x).map((n) => {
+		const where = laneOfNode(d, n);
+		const pool = poolOfNode(d, n);
+		const data = d.flows.filter((f) => f.kind === "data" && (f.sourceId === n.id || f.targetId === n.id)).flatMap((f) => {
+			const other = byId.get(f.sourceId === n.id ? f.targetId : f.sourceId);
+			const names = (other?.entities ?? []).map((r) => entityName(r.modelId, r.entityId)).filter((x) => !!x);
+			return (names.length ? names : other?.name.trim() ? [other.name.trim()] : []).map((w) => `${w} (${f.crud ?? ""})`);
+		});
+		return {
+			name: n.name.trim() || BPMN_META[n.kind].label,
+			type: BPMN_META[n.kind].label,
+			lane: where ? `${where.pool.name} / ${where.lane.name}` : pool?.name ?? "",
+			process: (doc.processes ?? []).find((p) => p.id === n.processId)?.name ?? "",
+			data: data.join(", ")
+		};
+	});
+}
+var BPMN_NS = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+var BPMNDI_NS = "http://www.omg.org/spec/BPMN/20100524/DI";
+var DC_NS = "http://www.omg.org/spec/DD/20100524/DC";
+var DI_NS = "http://www.omg.org/spec/DD/20100524/DI";
+var XSI_NS = "http://www.w3.org/2001/XMLSchema-instance";
+var MODELER_NS = "urn:modeler:bpmn:1";
+/** Written to exporterVersion; the app's version. */
+var BPMN_EXPORTER_VERSION = "1.1.0";
+var BAD_XML$1 = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
+var esc = (s) => s.replace(BAD_XML$1, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+var num = (v) => String(Math.round(v * 100) / 100);
+var EVENT_DEF_TAG = {
+	message: "messageEventDefinition",
+	timer: "timerEventDefinition",
+	error: "errorEventDefinition",
+	signal: "signalEventDefinition",
+	escalation: "escalationEventDefinition",
+	conditional: "conditionalEventDefinition",
+	terminate: "terminateEventDefinition",
+	compensation: "compensateEventDefinition"
+};
+function nodeTag(n) {
+	if (n.kind === "intermediateEvent") return n.throwing ? "intermediateThrowEvent" : "intermediateCatchEvent";
+	if (n.kind === "dataObject") return "dataObjectReference";
+	if (n.kind === "dataStore") return "dataStoreReference";
+	if (n.kind === "annotation") return "textAnnotation";
+	return n.kind;
+}
+var NODE_PREFIX = {
+	event: "Event",
+	activity: "Activity",
+	gateway: "Gateway",
+	artifact: "TextAnnotation"
+};
+var nodePrefix = (n) => n.kind === "dataObject" ? "DataObjectReference" : n.kind === "dataStore" ? "DataStoreReference" : NODE_PREFIX[groupOf(n.kind)];
+/** Internal ids may hold any character: XML ids keep letters, digits, '_', '-' and '.'. */
+var ncName$1 = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "x";
+/**
+* BPMN 2.0 XML of one diagram, with diagram interchange (positions) and Modeler's links as
+* extensions. Sub-processes that have a content diagram carry it inside them, with its own
+* BPMNDiagram, as BPMN editors that drill down into collapsed sub-processes expect.
+*/
+function bpmnXml(doc, root) {
+	const all = new Map((doc.processDiagrams ?? []).map((x) => [x.id, x]));
+	const used = /* @__PURE__ */ new Set();
+	const claim = (base) => {
+		const b = ncName$1(base);
+		let id = b;
+		for (let i = 2; used.has(id); i++) id = `${b}_${i}`;
+		used.add(id);
+		return id;
+	};
+	const ext = (items) => items.length ? `<bpmn:extensionElements>${items.join("")}</bpmn:extensionElements>` : "";
+	const docEl = (text) => text?.trim() ? `<bpmn:documentation>${esc(text.trim())}</bpmn:documentation>` : "";
+	const sfx = (x) => x.slice(x.indexOf("_") + 1);
+	const scopes = [];
+	const emitted = /* @__PURE__ */ new Set();
+	const visited = /* @__PURE__ */ new Set([root.id]);
+	const dataStores = [];
+	const scopeOf = (d, nested) => {
+		const byId = new Map(d.nodes.map((n) => [n.id, n]));
+		const poolIds = new Set(nested ? [] : d.pools.map((p) => p.id));
+		const flows = d.flows.filter((f) => {
+			if (![f.sourceId, f.targetId].every((e) => byId.has(e) || poolIds.has(e)) || flowProblem(f.kind, byId.get(f.sourceId), byId.get(f.targetId))) return false;
+			if (f.kind === "message") return !nested && d.pools.length > 0;
+			return byId.has(f.sourceId) && byId.has(f.targetId);
+		});
+		const xid = /* @__PURE__ */ new Map();
+		for (const n of d.nodes) xid.set(n.id, claim(`${nodePrefix(n)}_${n.id}`));
+		if (!nested) for (const p of d.pools) xid.set(p.id, claim(`Participant_${p.id}`));
+		for (const f of flows) {
+			const base = f.kind === "sequence" ? "Flow" : f.kind === "message" ? "MessageFlow" : f.kind === "association" ? "Association" : isData(byId.get(f.sourceId).kind) ? "DataInputAssociation" : "DataOutputAssociation";
+			xid.set(f.id, claim(`${base}_${f.id}`));
+		}
+		const from = /* @__PURE__ */ new Map();
+		const to = /* @__PURE__ */ new Map();
+		for (const f of flows) {
+			(from.get(f.sourceId) ?? from.set(f.sourceId, []).get(f.sourceId)).push(f);
+			(to.get(f.targetId) ?? to.set(f.targetId, []).get(f.targetId)).push(f);
+		}
+		const sc = {
+			d,
+			nested,
+			plane: "",
+			byId,
+			xid,
+			flows,
+			from,
+			to
+		};
+		scopes.push(sc);
+		return sc;
+	};
+	const assocLine = (s, f) => {
+		emitted.add(s.xid.get(f.id));
+		return `<bpmn:association id="${s.xid.get(f.id)}" sourceRef="${s.xid.get(f.sourceId)}" targetRef="${s.xid.get(f.targetId)}" />`;
+	};
+	const annotationLine = (s, n) => `<bpmn:textAnnotation id="${s.xid.get(n.id)}"><bpmn:text>${esc(n.name)}</bpmn:text></bpmn:textAnnotation>`;
+	/** Flow elements, then artifacts, of `nodes` (all in scope `s`), at indentation `ind`. */
+	const container = (s, nodes, ind, depth) => {
+		const out = [];
+		const ids = new Set(nodes.map((n) => n.id));
+		for (const n of nodes) {
+			if (n.kind === "annotation") continue;
+			const x = s.xid.get(n.id);
+			const tag = nodeTag(n);
+			const attrs = [`id="${x}"`];
+			if (n.name.trim()) attrs.push(`name="${esc(n.name)}"`);
+			const fromN = s.from.get(n.id) ?? [];
+			const toN = s.to.get(n.id) ?? [];
+			const outgoing = fromN.filter((f) => f.kind === "sequence");
+			const incoming = toN.filter((f) => f.kind === "sequence");
+			const def = outgoing.find((f) => f.isDefault);
+			if (def && (isActivity(n.kind) || n.kind === "exclusiveGateway" || n.kind === "inclusiveGateway")) attrs.push(`default="${s.xid.get(def.id)}"`);
+			if (n.kind === "dataObject") attrs.push(`dataObjectRef="DataObject_${sfx(x)}"`);
+			if (n.kind === "dataStore") {
+				attrs.push(`dataStoreRef="DataStore_${sfx(x)}"`);
+				dataStores.push(`  <bpmn:dataStore id="DataStore_${sfx(x)}"${n.name.trim() ? ` name="${esc(n.name)}"` : ""} />`);
+			}
+			const extItems = [];
+			if (isActivity(n.kind) && n.processId) {
+				const p = (doc.processes ?? []).find((q) => q.id === n.processId);
+				if (p) extItems.push(`<modeler:process ref="${esc(p.id)}" name="${esc(p.name)}" />`);
+			}
+			for (const r of n.entities ?? []) {
+				const m = doc.models.find((q) => q.id === r.modelId);
+				const e = m?.entities.find((q) => q.id === r.entityId);
+				if (m && e) extItems.push(`<modeler:entity model="${esc(m.id)}" entity="${esc(e.id)}" label="${esc(`${m.name} / ${e.name}`)}" />`);
+			}
+			const body = [docEl(n.documentation), ext(extItems)];
+			if (isFlowNode(n.kind)) {
+				for (const f of incoming) body.push(`<bpmn:incoming>${s.xid.get(f.id)}</bpmn:incoming>`);
+				for (const f of outgoing) body.push(`<bpmn:outgoing>${s.xid.get(f.id)}</bpmn:outgoing>`);
+			}
+			const dataIn = toN.filter((f) => f.kind === "data");
+			const dataOut = fromN.filter((f) => f.kind === "data");
+			const assoc = (f, inner) => {
+				emitted.add(s.xid.get(f.id));
+				const t = f.sourceId === n.id ? "dataOutputAssociation" : "dataInputAssociation";
+				return `<bpmn:${t} id="${s.xid.get(f.id)}">${ext(f.crud ? [`<modeler:crud ops="${esc(f.crud)}" />`] : [])}${inner}</bpmn:${t}>`;
+			};
+			if (isActivity(n.kind)) {
+				if (dataIn.length) body.push(`<bpmn:property id="Property_${sfx(x)}" name="__targetRef_placeholder" />`);
+				for (const f of dataIn) body.push(assoc(f, `<bpmn:sourceRef>${s.xid.get(f.sourceId)}</bpmn:sourceRef><bpmn:targetRef>Property_${sfx(x)}</bpmn:targetRef>`));
+				for (const f of dataOut) body.push(assoc(f, `<bpmn:targetRef>${s.xid.get(f.targetId)}</bpmn:targetRef>`));
+			} else if (isEvent(n.kind)) {
+				if (isCatching(n)) for (const f of dataOut) body.push(assoc(f, `<bpmn:targetRef>${s.xid.get(f.targetId)}</bpmn:targetRef>`));
+				else {
+					if (dataIn.length) body.push(`<bpmn:dataInput id="DataInput_${sfx(x)}" />`);
+					for (const f of dataIn) body.push(assoc(f, `<bpmn:sourceRef>${s.xid.get(f.sourceId)}</bpmn:sourceRef><bpmn:targetRef>DataInput_${sfx(x)}</bpmn:targetRef>`));
+				}
+				if (n.eventDef && !(n.eventDef === "terminate" && n.kind !== "endEvent")) {
+					const t = EVENT_DEF_TAG[n.eventDef];
+					body.push(n.eventDef === "conditional" ? `<bpmn:${t} id="EventDefinition_${sfx(x)}"><bpmn:condition xsi:type="bpmn:tFormalExpression" /></bpmn:${t}>` : `<bpmn:${t} id="EventDefinition_${sfx(x)}" />`);
+				}
+			}
+			let content = [];
+			const child = n.kind === "subProcess" && n.childId ? all.get(n.childId) : void 0;
+			if (child && !visited.has(child.id) && depth < BPMN_LIMITS.depth) {
+				visited.add(child.id);
+				const cs = scopeOf(child, true);
+				cs.plane = x;
+				content = container(cs, child.nodes, ind + "  ", depth + 1);
+			}
+			const inner = body.join("");
+			if (content.length) out.push(`${ind}<bpmn:${tag} ${attrs.join(" ")}>${inner}`, ...content, `${ind}</bpmn:${tag}>`);
+			else out.push(inner ? `${ind}<bpmn:${tag} ${attrs.join(" ")}>${inner}</bpmn:${tag}>` : `${ind}<bpmn:${tag} ${attrs.join(" ")} />`);
+			if (n.kind === "dataObject") out.push(`${ind}<bpmn:dataObject id="DataObject_${sfx(x)}" />`);
+		}
+		for (const f of s.flows) {
+			if (f.kind !== "sequence" || !ids.has(f.sourceId)) continue;
+			const fx = s.xid.get(f.id);
+			emitted.add(fx);
+			const attrs = [
+				`id="${fx}"`,
+				f.name?.trim() ? `name="${esc(f.name)}"` : "",
+				`sourceRef="${s.xid.get(f.sourceId)}"`,
+				`targetRef="${s.xid.get(f.targetId)}"`
+			].filter(Boolean).join(" ");
+			out.push(f.condition?.trim() && !f.isDefault ? `${ind}<bpmn:sequenceFlow ${attrs}><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${esc(f.condition.trim())}</bpmn:conditionExpression></bpmn:sequenceFlow>` : `${ind}<bpmn:sequenceFlow ${attrs} />`);
+		}
+		for (const n of nodes) if (n.kind === "annotation") out.push(ind + annotationLine(s, n));
+		for (const f of s.flows) {
+			if (f.kind !== "association" || emitted.has(s.xid.get(f.id))) continue;
+			const a = s.byId.get(f.sourceId);
+			const b = s.byId.get(f.targetId);
+			const anchor = a.kind === "annotation" ? a : b.kind === "annotation" ? b : a;
+			if (ids.has(anchor.id)) out.push(ind + assocLine(s, f));
+		}
+		return out;
+	};
+	const top = scopeOf(root, false);
+	const d = root;
+	const out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", `<bpmn:definitions xmlns:bpmn="${BPMN_NS}" xmlns:bpmndi="${BPMNDI_NS}" xmlns:dc="${DC_NS}" xmlns:di="${DI_NS}" xmlns:xsi="${XSI_NS}" xmlns:modeler="${MODELER_NS}" id="${claim(`Definitions_${d.id}`)}" name="${esc(d.name)}" targetNamespace="urn:modeler:process" exporter="Modeler" exporterVersion="${BPMN_EXPORTER_VERSION}">`];
+	const procOf = /* @__PURE__ */ new Map();
+	const processes = [];
+	const poolProc = new Map(d.pools.map((p) => [p.id, claim(`Process_${p.id}`)]));
+	for (const p of d.pools) processes.push({
+		id: poolProc.get(p.id),
+		name: p.name,
+		pool: p
+	});
+	let freeProcess = "";
+	const free = () => freeProcess ||= claim(`Process_${d.id}`);
+	const collabArtifacts = [];
+	for (const n of d.nodes) {
+		const pool = d.pools.length ? poolOfNode(d, n) : void 0;
+		if (pool) procOf.set(n.id, poolProc.get(pool.id));
+		else if (!d.pools.length) procOf.set(n.id, free());
+		else if (n.kind === "annotation") collabArtifacts.push(n);
+		else if (n.kind === "dataStore") procOf.set(n.id, poolProc.get(d.pools[0].id));
+		else procOf.set(n.id, free());
+	}
+	if (!d.pools.length) free();
+	if (freeProcess) processes.push({
+		id: freeProcess,
+		name: d.name
+	});
+	const collaboration = d.pools.length ? claim(`Collaboration_${d.id}`) : "";
+	top.plane = collaboration || freeProcess;
+	if (collaboration) {
+		out.push(`  <bpmn:collaboration id="${collaboration}">${docEl(d.documentation)}`);
+		for (const p of d.pools) out.push(`    <bpmn:participant id="${top.xid.get(p.id)}" name="${esc(p.name)}" processRef="${poolProc.get(p.id)}" />`);
+		for (const f of top.flows) {
+			if (f.kind !== "message") continue;
+			const fx = top.xid.get(f.id);
+			emitted.add(fx);
+			out.push(`    <bpmn:messageFlow id="${fx}"${f.name?.trim() ? ` name="${esc(f.name)}"` : ""} sourceRef="${top.xid.get(f.sourceId)}" targetRef="${top.xid.get(f.targetId)}" />`);
+		}
+		for (const n of collabArtifacts) out.push("    " + annotationLine(top, n));
+		const inCollab = new Set(collabArtifacts.map((n) => n.id));
+		for (const f of top.flows) if (f.kind === "association" && (inCollab.has(f.sourceId) || inCollab.has(f.targetId))) out.push("    " + assocLine(top, f));
+		out.push("  </bpmn:collaboration>");
+	}
+	const laneXid = /* @__PURE__ */ new Map();
+	for (const proc of processes) {
+		const nodes = d.nodes.filter((n) => procOf.get(n.id) === proc.id);
+		out.push(`  <bpmn:process id="${proc.id}" name="${esc(proc.name)}" isExecutable="false">${!collaboration ? docEl(d.documentation) : ""}`);
+		if (proc.pool?.lanes.length) {
+			out.push(`    <bpmn:laneSet id="${claim(`LaneSet_${proc.pool.id}`)}">`);
+			for (const r of laneRects(proc.pool)) {
+				const lx = claim(`Lane_${r.lane.id}`);
+				laneXid.set(r.lane.id, lx);
+				const members = nodes.filter((n) => isFlowNode(n.kind) && laneOfNode(d, n)?.lane.id === r.lane.id);
+				out.push(`      <bpmn:lane id="${lx}" name="${esc(r.lane.name)}">${members.map((n) => `<bpmn:flowNodeRef>${top.xid.get(n.id)}</bpmn:flowNodeRef>`).join("")}</bpmn:lane>`);
+			}
+			out.push("    </bpmn:laneSet>");
+		}
+		out.push(...container(top, nodes, "    ", 0));
+		out.push("  </bpmn:process>");
+	}
+	out.push(...dataStores);
+	const bounds = (r) => `<dc:Bounds x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" />`;
+	for (const sc of scopes) {
+		const idx = routeIndex(sc.d);
+		out.push(`  <bpmndi:BPMNDiagram id="${claim(`BPMNDiagram_${sc.d.id}`)}" name="${esc(sc.d.name)}">`, `    <bpmndi:BPMNPlane id="${claim(`BPMNPlane_${sc.d.id}`)}" bpmnElement="${sc.plane}">`);
+		if (!sc.nested) for (const p of sc.d.pools) {
+			out.push(`      <bpmndi:BPMNShape id="${claim(`${sc.xid.get(p.id)}_di`)}" bpmnElement="${sc.xid.get(p.id)}" isHorizontal="true">${bounds(p)}</bpmndi:BPMNShape>`);
+			for (const r of laneRects(p)) {
+				const lx = laneXid.get(r.lane.id);
+				if (lx) out.push(`      <bpmndi:BPMNShape id="${claim(`${lx}_di`)}" bpmnElement="${lx}" isHorizontal="true">${bounds(r)}</bpmndi:BPMNShape>`);
+			}
+		}
+		for (const n of sc.d.nodes) {
+			const extra = n.kind === "subProcess" ? " isExpanded=\"false\"" : n.kind === "exclusiveGateway" ? " isMarkerVisible=\"true\"" : "";
+			out.push(`      <bpmndi:BPMNShape id="${claim(`${sc.xid.get(n.id)}_di`)}" bpmnElement="${sc.xid.get(n.id)}"${extra}>${bounds(n)}</bpmndi:BPMNShape>`);
+		}
+		for (const f of sc.flows) {
+			const fx = sc.xid.get(f.id);
+			if (!emitted.has(fx)) continue;
+			const pts = flowRoute(sc.d, f, idx);
+			if (pts.length < 2) continue;
+			out.push(`      <bpmndi:BPMNEdge id="${claim(`${fx}_di`)}" bpmnElement="${fx}">${pts.map((p) => `<di:waypoint x="${num(p.x)}" y="${num(p.y)}" />`).join("")}</bpmndi:BPMNEdge>`);
+		}
+		out.push("    </bpmndi:BPMNPlane>", "  </bpmndi:BPMNDiagram>");
+	}
+	out.push("</bpmn:definitions>");
+	return out.join("\n") + "\n";
+}
+/** Text of an XML file: a byte order mark or the encoding in the XML declaration decides; UTF-8 otherwise. */
+function decodeXml(bytes) {
+	if (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) return new TextDecoder("utf-8").decode(bytes.subarray(3));
+	if (bytes[0] === 255 && bytes[1] === 254) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+	if (bytes[0] === 254 && bytes[1] === 255) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+	let head = "";
+	for (let i = 0; i < Math.min(bytes.length, 256); i++) head += String.fromCharCode(bytes[i]);
+	const label = /^<\?xml[^>]*?encoding\s*=\s*["']([A-Za-z0-9._-]{1,40})["']/.exec(head)?.[1].toLowerCase();
+	if (label && label !== "utf-8" && label !== "utf8") try {
+		return new TextDecoder(label).decode(bytes);
+	} catch {}
+	return new TextDecoder("utf-8").decode(bytes);
+}
+var ENTITIES = {
+	lt: "<",
+	gt: ">",
+	amp: "&",
+	quot: "\"",
+	apos: "'"
+};
+/** Minimal namespace-aware XML parser. No DTD, no external entities, no processing of PIs. */
+function parseXml(src) {
+	if (src.length > 67108864) throw new Error("The file is too large.");
+	let i = src.charCodeAt(0) === 65279 ? 1 : 0;
+	let elements = 0;
+	const lineAt = (at) => src.slice(0, at).split("\n").length;
+	const fail = (msg, at = i) => {
+		throw new Error(`Not well-formed XML (line ${lineAt(at)}): ${msg}`);
+	};
+	const decode = (s, at) => s.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z]+);/g, (_, e) => {
+		if (e[0] !== "#") {
+			if (!(e in ENTITIES)) fail(`unknown entity &${e};`, at);
+			return ENTITIES[e];
+		}
+		const code = e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+		if (!(code === 9 || code === 10 || code === 13 || code >= 32 && code <= 55295 || code >= 57344 && code <= 65533 || code >= 65536 && code <= 1114111)) fail("character reference to a character XML does not allow", at);
+		return String.fromCodePoint(code);
+	});
+	const stack = [];
+	let root = null;
+	const NAME = /^[A-Za-z_:À-￯][\w.\-:·À-￯]*/;
+	while (i < src.length) {
+		const lt = src.indexOf("<", i);
+		const textEnd = lt < 0 ? src.length : lt;
+		if (textEnd > i) {
+			const raw = src.slice(i, textEnd);
+			if (stack.length) stack[stack.length - 1].el.text += decode(raw, i);
+			else if (raw.trim()) fail("text outside the root element");
+		}
+		if (lt < 0) break;
+		i = lt;
+		if (src.startsWith("<?", i)) {
+			const end = src.indexOf("?>", i + 2);
+			if (end < 0) fail("a processing instruction is not closed");
+			i = end + 2;
+		} else if (src.startsWith("<!--", i)) {
+			const end = src.indexOf("-->", i + 4);
+			if (end < 0) fail("a comment is not closed");
+			i = end + 3;
+		} else if (src.startsWith("<![CDATA[", i)) {
+			const end = src.indexOf("]]>", i + 9);
+			if (end < 0) fail("a CDATA section is not closed");
+			if (!stack.length) fail("CDATA outside the root element");
+			stack[stack.length - 1].el.text += src.slice(i + 9, end);
+			i = end + 3;
+		} else if (src.startsWith("<!", i)) fail("DOCTYPE and entity declarations are not allowed");
+		else if (src.startsWith("</", i)) {
+			const m = NAME.exec(src.slice(i + 2, i + 2 + 512));
+			if (!m) fail("bad closing tag");
+			const top = stack.pop();
+			if (!top || top.el.name !== m[0]) fail(`closing tag </${m[0]}> does not match`);
+			i += 2 + m[0].length;
+			while (/\s/.test(src[i] ?? "")) i++;
+			if (src[i] !== ">") fail("bad closing tag");
+			i++;
+		} else {
+			const m = NAME.exec(src.slice(i + 1, i + 1 + 512));
+			if (!m) fail("bad tag");
+			if (root && !stack.length) fail("more than one root element");
+			if (++elements > 5e5) fail("too many elements");
+			if (stack.length >= 256) fail("nested too deeply");
+			const name = m[0];
+			i += 1 + name.length;
+			const rawAttrs = [];
+			let selfClose = false;
+			for (;;) {
+				const ws = /^\s*/.exec(src.slice(i, i + 4096))[0].length;
+				i += ws;
+				if (src[i] === ">") {
+					i++;
+					break;
+				}
+				if (src.startsWith("/>", i)) {
+					i += 2;
+					selfClose = true;
+					break;
+				}
+				if (!ws) fail("attributes must be separated by spaces");
+				const an = NAME.exec(src.slice(i, i + 512));
+				if (!an) fail("bad attribute");
+				i += an[0].length;
+				while (/\s/.test(src[i] ?? "")) i++;
+				if (src[i] !== "=") fail(`attribute ${an[0]} has no value`);
+				i++;
+				while (/\s/.test(src[i] ?? "")) i++;
+				const q = src[i];
+				if (q !== "\"" && q !== "'") fail("attribute values must be quoted");
+				const end = src.indexOf(q, i + 1);
+				if (end < 0) fail("an attribute value is not closed");
+				const rawVal = src.slice(i + 1, end);
+				if (rawVal.includes("<")) fail("\"<\" in an attribute value");
+				if (rawAttrs.some(([k]) => k === an[0])) fail(`attribute ${an[0]} appears twice`);
+				if (rawAttrs.length > 256) fail("too many attributes");
+				rawAttrs.push([an[0], decode(rawVal.replace(/[\t\n\r]/g, " "), i)]);
+				i = end + 1;
+			}
+			const parentScope = stack.length ? stack[stack.length - 1].scope : /* @__PURE__ */ new Map([["xml", "http://www.w3.org/XML/1998/namespace"]]);
+			let scope = parentScope;
+			for (const [k, v] of rawAttrs) if (k === "xmlns" || k.startsWith("xmlns:")) {
+				if (scope === parentScope) scope = new Map(parentScope);
+				scope.set(k === "xmlns" ? "" : k.slice(6), v);
+			}
+			const colon = name.indexOf(":");
+			const prefix = colon < 0 ? "" : name.slice(0, colon);
+			const ns = scope.get(prefix) ?? "";
+			if (prefix && !scope.has(prefix)) fail(`undeclared namespace prefix ${prefix}`);
+			const el = {
+				name,
+				local: colon < 0 ? name : name.slice(colon + 1),
+				ns,
+				attrs: new Map(rawAttrs),
+				children: [],
+				text: ""
+			};
+			if (stack.length) stack[stack.length - 1].el.children.push(el);
+			else root = el;
+			if (!selfClose) stack.push({
+				el,
+				scope
+			});
+		}
+	}
+	if (stack.length) fail(`element <${stack[stack.length - 1].el.name}> is not closed`, src.length);
+	if (!root) fail("no root element");
+	return root;
+}
+var TAG_KIND = {
+	startEvent: "startEvent",
+	endEvent: "endEvent",
+	intermediateCatchEvent: "intermediateEvent",
+	intermediateThrowEvent: "intermediateEvent",
+	boundaryEvent: "intermediateEvent",
+	task: "task",
+	userTask: "userTask",
+	serviceTask: "serviceTask",
+	scriptTask: "scriptTask",
+	manualTask: "manualTask",
+	businessRuleTask: "businessRuleTask",
+	sendTask: "sendTask",
+	receiveTask: "receiveTask",
+	subProcess: "subProcess",
+	adHocSubProcess: "subProcess",
+	transaction: "subProcess",
+	callActivity: "subProcess",
+	exclusiveGateway: "exclusiveGateway",
+	parallelGateway: "parallelGateway",
+	inclusiveGateway: "inclusiveGateway",
+	eventBasedGateway: "eventBasedGateway",
+	complexGateway: "inclusiveGateway",
+	dataObjectReference: "dataObject",
+	dataStoreReference: "dataStore",
+	textAnnotation: "annotation"
+};
+var DEF_KIND = {
+	messageEventDefinition: "message",
+	timerEventDefinition: "timer",
+	errorEventDefinition: "error",
+	signalEventDefinition: "signal",
+	escalationEventDefinition: "escalation",
+	conditionalEventDefinition: "conditional",
+	terminateEventDefinition: "terminate",
+	compensateEventDefinition: "compensation"
+};
+/** Elements that carry no drawing of their own, or that Modeler keeps elsewhere: not reported as skipped. */
+var QUIET = /* @__PURE__ */ new Set([
+	"laneSet",
+	"participant",
+	"messageFlow",
+	"dataObject",
+	"documentation",
+	"extensionElements",
+	"property",
+	"ioSpecification",
+	"incoming",
+	"outgoing",
+	"dataInputAssociation",
+	"dataOutputAssociation",
+	"multiInstanceLoopCharacteristics",
+	"standardLoopCharacteristics",
+	"auditing",
+	"monitoring",
+	"conversation",
+	"conversationLink",
+	"group",
+	"category"
+]);
+/**
+* Reads a BPMN 2.0 file into new process diagrams of `doc` (pushed to doc.processDiagrams): one
+* for the file, one more for the content of each sub-process. Links written by Modeler (business
+* processes, entities, CRUD letters) are restored by id, then by name; a business process that
+* cannot be found is created.
+*/
+function importBpmn(doc, text, fallbackName = "Imported process") {
+	const root = parseXml(text);
+	if (root.local !== "definitions" || root.ns !== "http://www.omg.org/spec/BPMN/20100524/MODEL") throw new Error("Not a BPMN 2.0 file: the root element is not definitions in the BPMN 2.0 namespace.");
+	const room = BPMN_LIMITS.diagrams - (doc.processDiagrams ?? []).length;
+	if (room <= 0) throw new Error(`A document holds at most ${BPMN_LIMITS.diagrams} process diagrams.`);
+	const notes = [];
+	const bpmn = (el) => el.ns === BPMN_NS;
+	const kids = (el, local) => el.children.filter((c) => c.local === local && bpmn(c));
+	const kid = (el, local) => el.children.find((c) => c.local === local && bpmn(c));
+	const attr = (el, n) => el.attrs.get(n);
+	const all = [];
+	const walk = (el) => {
+		all.push(el);
+		el.children.forEach(walk);
+	};
+	walk(root);
+	const refName = (v) => (v ?? "").trim().replace(/^.*:/, "");
+	const bounds = /* @__PURE__ */ new Map();
+	for (const el of all) {
+		if (el.local !== "BPMNShape" || el.ns !== BPMNDI_NS) continue;
+		const b = el.children.find((c) => c.local === "Bounds" && c.ns === DC_NS);
+		const target = refName(el.attrs.get("bpmnElement"));
+		if (!b || !target || bounds.has(target)) continue;
+		const r = {
+			x: Number(b.attrs.get("x")),
+			y: Number(b.attrs.get("y")),
+			w: Number(b.attrs.get("width")),
+			h: Number(b.attrs.get("height"))
+		};
+		if ([
+			r.x,
+			r.y,
+			r.w,
+			r.h
+		].every((v) => Number.isFinite(v) && Math.abs(v) <= 1e6) && r.w > 0 && r.h > 0) bounds.set(target, r);
+	}
+	const collab = kid(root, "collaboration");
+	const processEls = kids(root, "process");
+	const names = new Set((doc.processDiagrams ?? []).map((d) => d.name.toLowerCase()));
+	const created = [];
+	const oneLine = (v) => (v ?? "").replace(/\s+/g, " ").trim().slice(0, 255);
+	const newDiagram = (name) => {
+		const d = {
+			id: uid(),
+			name: uniqueName(oneLine(name) || fallbackName, [...names], " "),
+			pools: [],
+			nodes: [],
+			flows: []
+		};
+		names.add(d.name.toLowerCase());
+		created.push(d);
+		return d;
+	};
+	const top = newDiagram(attr(root, "name") || attr(collab ?? root, "name") || attr(processEls[0] ?? root, "name") || fallbackName);
+	const topDoc = (collab ? kid(collab, "documentation") : processEls.length === 1 ? kid(processEls[0], "documentation") : void 0)?.text.trim();
+	if (topDoc) top.documentation = topDoc.slice(0, 2e4);
+	const idOf = /* @__PURE__ */ new Map();
+	const home = /* @__PURE__ */ new Map();
+	const poolOfProcess = /* @__PURE__ */ new Map();
+	for (const part of collab ? kids(collab, "participant") : []) {
+		if (top.pools.length >= MAX_POOLS) break;
+		const xid = attr(part, "id") ?? "";
+		const b = bounds.get(xid) ?? {
+			x: 0,
+			y: top.pools.reduce((m, p) => Math.max(m, p.y + p.h + 40), 0),
+			w: 900,
+			h: 240
+		};
+		const pool = {
+			id: uid(),
+			name: oneLine(attr(part, "name")),
+			x: b.x,
+			y: b.y,
+			w: Math.max(b.w, 200),
+			h: Math.max(b.h, 60),
+			lanes: []
+		};
+		top.pools.push(pool);
+		if (xid) idOf.set(xid, pool.id);
+		home.set(pool.id, top);
+		const pref = refName(attr(part, "processRef"));
+		if (pref) poolOfProcess.set(pref, pool);
+	}
+	const processByName = (name) => (doc.processes ?? []).find((p) => p.name.toLowerCase() === name.toLowerCase());
+	const pending = [];
+	const pendingData = [];
+	const pendingDefaults = /* @__PURE__ */ new Map();
+	let unknown = 0;
+	let overLimit = 0;
+	let autoPlaced = 0;
+	let total = 0;
+	let crossDropped = 0;
+	const extOf = (el) => el.children.find((c) => c.local === "extensionElements" && bpmn(c))?.children.filter((c) => c.ns === "urn:modeler:bpmn:1") ?? [];
+	const slots = /* @__PURE__ */ new Map();
+	const place = (d, kind, xid) => {
+		const b = bounds.get(xid);
+		if (b) return b;
+		autoPlaced++;
+		const slot = slots.get(d) ?? {
+			x: 80,
+			y: 80
+		};
+		const m = BPMN_META[kind];
+		const r = {
+			x: slot.x,
+			y: slot.y,
+			w: m.w,
+			h: m.h
+		};
+		slot.x += 160;
+		if (slot.x > 1500) {
+			slot.x = 80;
+			slot.y += 140;
+		}
+		slots.set(d, slot);
+		return r;
+	};
+	const readNode = (el, kind, d, depth) => {
+		const xid = attr(el, "id") ?? "";
+		if (!xid) return;
+		if (d.nodes.length >= MAX_NODES || total >= MAX_NODES * 10) {
+			overLimit++;
+			return;
+		}
+		const r = place(d, kind, xid);
+		const node = {
+			id: uid(),
+			kind,
+			name: (kind === "annotation" ? kid(el, "text")?.text ?? "" : attr(el, "name") ?? "").slice(0, 2e3),
+			x: r.x,
+			y: r.y,
+			w: r.w,
+			h: r.h
+		};
+		total++;
+		const label2 = node.name || xid;
+		if (el.local === "intermediateThrowEvent") node.throwing = true;
+		if (el.local === "boundaryEvent") notes.push(`Boundary event "${label2}" was imported as a free intermediate event.`);
+		if (el.local === "callActivity") notes.push(`Call activity "${label2}" was imported as a collapsed sub-process.`);
+		if (el.local === "complexGateway") notes.push(`Complex gateway "${label2}" was imported as an inclusive gateway.`);
+		if (isEvent(kind)) {
+			const defs = el.children.filter((c) => bpmn(c) && DEF_KIND[c.local]);
+			const def = defs.find((c) => !(DEF_KIND[c.local] === "terminate" && kind !== "endEvent"));
+			if (def) node.eventDef = DEF_KIND[def.local];
+			if (defs.length > 1) notes.push(`Event "${label2}" has several event definitions; only the first was kept.`);
+		}
+		const docText = kid(el, "documentation")?.text.trim();
+		if (docText) node.documentation = docText.slice(0, 2e4);
+		for (const x of extOf(el)) {
+			if (x.local === "process" && isActivity(kind)) {
+				const ref = x.attrs.get("ref") ?? "";
+				const name = (x.attrs.get("name") ?? "").trim().slice(0, 255);
+				let p = (doc.processes ?? []).find((q) => q.id === ref) ?? (name ? processByName(name) : void 0);
+				if (!p && name) {
+					p = addProcess(doc, name);
+					notes.push(`Business process "${p.name}" was created for activity "${node.name}".`);
+				}
+				if (p) node.processId = p.id;
+			}
+			if (x.local === "entity" && isData(kind)) {
+				const m = doc.models.find((q) => q.id === x.attrs.get("model"));
+				let e = m?.entities.find((q) => q.id === x.attrs.get("entity"));
+				let mid = m?.id;
+				if (!e) {
+					const [mn, en] = (x.attrs.get("label") ?? "").split(" / ");
+					const m2 = doc.models.find((q) => q.name === mn);
+					e = m2?.entities.find((q) => q.name === en);
+					mid = m2?.id;
+				}
+				if (e && mid && !node.entities?.some((q) => q.modelId === mid && q.entityId === e.id)) (node.entities ??= []).push({
+					modelId: mid,
+					entityId: e.id
+				});
+				else if (!e || !mid) notes.push(`Data "${node.name}": ${x.attrs.get("label") ?? "an entity"} is not in this document; the link was dropped.`);
+			}
+		}
+		d.nodes.push(node);
+		idOf.set(xid, node.id);
+		home.set(node.id, d);
+		for (const c of el.children) {
+			if (!bpmn(c) || c.local !== "dataInputAssociation" && c.local !== "dataOutputAssociation") continue;
+			const crud = extOf(c).find((x) => x.local === "crud")?.attrs.get("ops");
+			if (c.local === "dataInputAssociation") for (const sr of kids(c, "sourceRef")) pendingData.push({
+				owner: xid,
+				dataRef: sr.text.trim(),
+				input: true,
+				crud
+			});
+			else {
+				const t = kid(c, "targetRef");
+				if (t) pendingData.push({
+					owner: xid,
+					dataRef: t.text.trim(),
+					input: false,
+					crud
+				});
+			}
+		}
+		const def = attr(el, "default");
+		if (def) pendingDefaults.set(def, xid);
+		if (kind === "subProcess" && el.children.some((c) => bpmn(c) && (TAG_KIND[c.local] || c.local === "sequenceFlow"))) {
+			if (depth >= BPMN_LIMITS.depth || created.length >= room) notes.push(`The content of sub-process "${label2}" was not imported: ${depth >= BPMN_LIMITS.depth ? `more than ${BPMN_LIMITS.depth} levels deep` : `the document would pass ${BPMN_LIMITS.diagrams} diagrams`}.`);
+			else {
+				const child = newDiagram(node.name || "Sub-process");
+				const cdoc = kid(el, "documentation")?.text.trim();
+				if (cdoc) child.documentation = cdoc.slice(0, 2e4);
+				node.childId = child.id;
+				if (kid(el, "laneSet")) notes.push(`Lanes inside sub-process "${label2}" were not imported.`);
+				readContainer(el, child, depth + 1);
+			}
+		}
+	};
+	const readContainer = (c, d, depth) => {
+		for (const el of c.children) {
+			if (!bpmn(el)) continue;
+			const kind = TAG_KIND[el.local];
+			if (kind) readNode(el, kind, d, depth);
+			else if (el.local === "sequenceFlow") pending.push({
+				el,
+				d,
+				kind: "sequence"
+			});
+			else if (el.local === "association") pending.push({
+				el,
+				d,
+				kind: "association"
+			});
+			else if (!QUIET.has(el.local) && !DEF_KIND[el.local]) unknown++;
+		}
+	};
+	for (const proc of processEls) {
+		const pool = poolOfProcess.get(attr(proc, "id") ?? "");
+		const laneSet = kid(proc, "laneSet");
+		const laneEls = laneSet ? kids(laneSet, "lane") : [];
+		if (pool && laneEls.length) {
+			const lanes = laneEls.map((l) => ({
+				name: oneLine(attr(l, "name")),
+				b: bounds.get(attr(l, "id") ?? "")
+			}));
+			const withBounds = lanes.every((l) => l.b);
+			setLanes(pool, (withBounds ? [...lanes].sort((a, b) => a.b.y - b.b.y) : lanes).map((l) => ({
+				name: l.name || "Lane",
+				h: withBounds ? l.b.h : pool.h / lanes.length
+			})));
+			if (laneEls.some((l) => kid(l, "childLaneSet"))) notes.push(`Pool "${pool.name}": nested lanes were flattened to one level.`);
+		}
+		if (!pool && top.pools.length) notes.push(`Process "${attr(proc, "name") ?? attr(proc, "id")}" has no pool in the collaboration; its elements were placed as drawn.`);
+		readContainer(proc, top, 0);
+	}
+	if (collab) readContainer(collab, top, 0);
+	const node = (xid) => idOf.get(refName(xid));
+	const sameDiagram = (a, b, d) => home.get(a) === d && home.get(b) === d;
+	const ownerOf = /* @__PURE__ */ new Map();
+	for (const d of created) for (const n of d.nodes) if (n.childId) ownerOf.set(n.childId, n.id);
+	let lifted = 0;
+	const lift = (id, d) => {
+		let cur = id;
+		for (let i = 0; cur && home.get(cur) !== d && i <= BPMN_LIMITS.depth + 1; i++) cur = ownerOf.get(home.get(cur)?.id ?? "");
+		return cur && home.get(cur) === d ? cur : void 0;
+	};
+	const xidOfFlow = /* @__PURE__ */ new Map();
+	for (const p of pending) {
+		const s2 = node(attr(p.el, "sourceRef") ?? "");
+		const t2 = node(attr(p.el, "targetRef") ?? "");
+		if (!s2 || !t2 || s2 === t2 || p.d.flows.length >= MAX_FLOWS) {
+			if (p.kind === "sequence") notes.push(`Sequence flow ${attr(p.el, "id") ?? ""} was skipped: an end is missing.`);
+			continue;
+		}
+		if (!sameDiagram(s2, t2, p.d)) {
+			crossDropped++;
+			continue;
+		}
+		const f = {
+			id: uid(),
+			kind: p.kind,
+			sourceId: s2,
+			targetId: t2
+		};
+		if (p.kind === "sequence") {
+			const name = attr(p.el, "name");
+			if (name?.trim()) f.name = name.slice(0, 1e3);
+			const cond = kid(p.el, "conditionExpression")?.text.trim();
+			if (cond) f.condition = cond.slice(0, 4e3);
+			xidOfFlow.set(attr(p.el, "id") ?? "", f.id);
+		}
+		p.d.flows.push(f);
+	}
+	for (const [flowXid, srcXid] of pendingDefaults) {
+		const id = xidOfFlow.get(flowXid);
+		const f = (id ? home.get(node(srcXid) ?? "") : void 0)?.flows.find((x) => x.id === id);
+		if (f && f.sourceId === node(srcXid)) {
+			f.isDefault = true;
+			delete f.condition;
+		}
+	}
+	for (const el of collab ? kids(collab, "messageFlow") : []) {
+		const s0 = node(attr(el, "sourceRef") ?? "");
+		const t0 = node(attr(el, "targetRef") ?? "");
+		const s2 = s0 && lift(s0, top);
+		const t2 = t0 && lift(t0, top);
+		if (!s2 || !t2 || s2 === t2 || top.flows.length >= MAX_FLOWS) {
+			notes.push(`Message flow ${attr(el, "id") ?? ""} was skipped: an end is missing.`);
+			continue;
+		}
+		if (s2 !== s0 || t2 !== t0) lifted++;
+		if (top.flows.some((f) => f.kind === "message" && f.sourceId === s2 && f.targetId === t2)) continue;
+		const f = {
+			id: uid(),
+			kind: "message",
+			sourceId: s2,
+			targetId: t2
+		};
+		const name = attr(el, "name");
+		if (name?.trim()) f.name = name.slice(0, 1e3);
+		top.flows.push(f);
+	}
+	const refOfObject = /* @__PURE__ */ new Map();
+	for (const el of all) {
+		if (el.local !== "dataObjectReference" || !bpmn(el)) continue;
+		const obj = refName(el.attrs.get("dataObjectRef"));
+		if (obj && !refOfObject.has(obj)) refOfObject.set(obj, el.attrs.get("id") ?? "");
+	}
+	const dataNode = (xid) => node(xid) ?? node(refOfObject.get(refName(xid)) ?? "");
+	for (const p of pendingData) {
+		const data = dataNode(p.dataRef);
+		const d = data ? home.get(data) : void 0;
+		const o0 = node(p.owner);
+		const owner = o0 && d ? lift(o0, d) : void 0;
+		if (!o0 || !data || !d || d.flows.length >= MAX_FLOWS) continue;
+		if (!owner || !sameDiagram(owner, data, d)) {
+			crossDropped++;
+			continue;
+		}
+		if (owner !== o0) lifted++;
+		const crud = normalizeOps(p.crud ?? (p.input ? "R" : "U")) || (p.input ? "R" : "U");
+		const [from, to] = p.input ? [data, owner] : [owner, data];
+		const same = d.flows.find((f) => f.kind === "data" && f.sourceId === from && f.targetId === to);
+		if (same) same.crud = normalizeOps((same.crud ?? "") + crud);
+		else d.flows.push({
+			id: uid(),
+			kind: "data",
+			sourceId: from,
+			targetId: to,
+			crud
+		});
+	}
+	if (lifted) notes.push(`${lifted} flow(s) to elements inside sub-processes were drawn to the sub-process itself.`);
+	if (crossDropped) notes.push(`${crossDropped} flow(s) between a sub-process's content and the outside were not imported.`);
+	if (unknown) notes.push(`${unknown} element(s) of kinds Modeler does not draw were skipped.`);
+	if (overLimit) notes.push(`${overLimit} element(s) beyond the limit of ${MAX_NODES} per diagram were skipped.`);
+	if (autoPlaced) notes.push(`${autoPlaced} element(s) had no position in the file and were laid out in rows.`);
+	if (!top.nodes.length && !top.pools.length) throw new Error("The BPMN file has no process elements.");
+	(doc.processDiagrams ??= []).push(...created);
+	return {
+		diagram: top,
+		diagrams: created,
+		notes
+	};
+}
 // src/core/report.ts
 var REPORT_SECTIONS = [
 	{
@@ -5059,6 +6661,10 @@ var REPORT_SECTIONS = [
 	{
 		id: "mappings",
 		label: "Source-to-target mappings"
+	},
+	{
+		id: "processes",
+		label: "Process diagrams (BPMN) and their activities"
 	}
 ];
 function reportWants(o, s) {
@@ -5068,7 +6674,8 @@ function reportWants(o, s) {
 var reportModels = (doc, o) => o?.modelIds ? doc.models.filter((m) => o.modelIds.includes(m.id)) : doc.models;
 /**
 * Self-contained HTML data dictionary report. Every model value is HTML-escaped.
-* `diagrams` optionally maps model id -> SVG markup produced by this application.
+* `diagrams` optionally maps model id -> SVG markup produced by this application, and
+* `process:<diagram id>` -> SVG of a process diagram.
 */
 function generateReport(doc, diagrams = {}, options = {}) {
 	const out = [];
@@ -5077,6 +6684,8 @@ function generateReport(doc, diagrams = {}, options = {}) {
 	const title = options.title?.trim() || doc.name;
 	out.push("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">", `<title>${escapeHtml(title)} - Data Dictionary</title>`, "<style>", "body{font:14px/1.45 \"Segoe UI\",system-ui,sans-serif;color:#1e293b;margin:32px;max-width:1100px}", "h1{font-size:24px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px;border-bottom:2px solid #334155;padding-bottom:4px}", "h3{font-size:15px;margin:24px 0 6px}table{border-collapse:collapse;width:100%;margin:6px 0 12px}", "th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f1f5f9}", ".muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}", "code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}", ".tag{border:1px solid;border-left-width:5px;border-radius:3px;padding:0 4px;font-size:12px;white-space:nowrap}", "@page{size:A4;margin:14mm}", "@media print{body{margin:0;max-width:none;font-size:11px}nav{display:none}h2{break-before:page}h2:first-of-type{break-before:auto}", "h3{break-after:avoid}thead{display:table-header-group}tr{break-inside:avoid}.diagram{overflow:visible;border:0;padding:0}", ".diagram svg{max-width:100%;height:auto}th{background:#f1f5f9 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}", "</style></head><body>", `<h1>${escapeHtml(title)}</h1><p class="muted">Data dictionary report &middot; ${models.length} model(s)</p>`, "<nav>");
 	models.forEach((m, i) => out.push(`<a href="#m${i}">${escapeHtml(m.name)}</a>`));
+	const processDiagrams = want("processes") ? processDiagramsInOrder(doc) : [];
+	if (processDiagrams.length) out.push("<a href=\"#processes\">Process diagrams</a>");
 	out.push("</nav>");
 	const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
 	const tagHtml = (tags) => (tags ?? []).map((t) => `<span class="tag" style="border-color:${doc.tags.find((d) => d.name === t)?.color ?? "#64748b"}">${escapeHtml(t)}</span>`).join(" ");
@@ -5165,6 +6774,22 @@ function generateReport(doc, diagrams = {}, options = {}) {
 			entityId: mp.sourceEntityId
 		}, mp.sourceAttrId))}</td><td><code>${escapeHtml(mp.expression ?? "")}</code>${mp.join ? `<br>Join: <code>${escapeHtml(mp.join)}</code>` : ""}${mp.filter ? `<br>Filter: <code>${escapeHtml(mp.filter)}</code>` : ""}</td><td>${escapeHtml(mp.notes ?? "")}${mp.assertion ? `<br>Assertion: <code>${escapeHtml(mp.assertion)}</code>` : ""}</td></tr>`);
 		out.push("</table>");
+	}
+	if (processDiagrams.length) {
+		out.push("<h2 id=\"processes\">Process Diagrams</h2>");
+		for (const d of processDiagrams) {
+			out.push(`<h3>${escapeHtml(d.name)}</h3>`);
+			if (d.documentation) out.push(`<p>${escapeHtml(d.documentation)}</p>`);
+			out.push(`<p class="muted">BPMN 2.0 &middot; ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools</p>`);
+			const svg = diagrams[`process:${d.id}`];
+			if (svg) out.push(`<div class="diagram">${svg}</div>`);
+			const rows = processActivities(doc, d);
+			if (rows.length) {
+				out.push("<table><thead><tr><th>Activity</th><th>Type</th><th>Pool / lane</th><th>Business process</th><th>Data (CRUD)</th></tr></thead>");
+				for (const r of rows) out.push(`<tr><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.lane)}</td><td>${escapeHtml(r.process)}</td><td>${escapeHtml(r.data)}</td></tr>`);
+				out.push("</table>");
+			}
+		}
 	}
 	out.push("</body></html>");
 	return out.join("\n");
@@ -7061,6 +8686,35 @@ function generateDocx(doc, generatedAt = "", options = {}) {
 			2700,
 			1800
 		]));
+	}
+	const processDiagrams = want("processes") ? processDiagramsInOrder(doc) : [];
+	if (processDiagrams.length) {
+		body.push(para("Process Diagrams", "Heading1"));
+		for (const d of processDiagrams) {
+			body.push(para(d.name, "Heading2"));
+			if (d.documentation) body.push(para(d.documentation));
+			body.push(para(`BPMN 2.0 · ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools`, "Subtle"));
+			const rows = processActivities(doc, d);
+			if (rows.length) body.push(table([
+				"Activity",
+				"Type",
+				"Pool / lane",
+				"Business process",
+				"Data (CRUD)"
+			], rows.map((r) => [
+				r.name,
+				r.type,
+				r.lane,
+				r.process,
+				r.data
+			]), [
+				2200,
+				1400,
+				1900,
+				1800,
+				2300
+			]));
+		}
 	}
 	return zip([
 		{
@@ -15757,23 +17411,6 @@ async function pgSchemaDdl(query, schema = "public") {
 	}
 	return out.join("\n\n") + "\n";
 }
-// src/core/process.ts
-var cellOps = (process, modelId, entityId) => process.usage.find((u) => u.modelId === modelId && u.entityId === entityId)?.ops ?? "";
-/** The matrix as CSV: one row per process, one column per entity. */
-function crudCsv(doc, model) {
-	const entities = model.entities.filter((e) => e.kind === "table");
-	const rows = [[
-		"Process",
-		"Description",
-		...entities.map((e) => e.name)
-	]];
-	for (const p of doc.processes ?? []) rows.push([
-		p.name,
-		p.description ?? "",
-		...entities.map((e) => cellOps(p, model.id, e.id))
-	]);
-	return "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
-}
 // cli/db.ts
 /**
 * Live PostgreSQL access for the command line. Uses the `pg` driver, which is loaded only when
@@ -15822,15 +17459,21 @@ async function connect(url) {
 */
 var HELP = `modeler <command> [options]
 
-  validate <file.dmj> [--model NAME] [--fail-on error|warning|info]   lint models; exit 2 when problems reach the level (default error)
+  validate <file.dmj> [--model NAME | --process NAME] [--fail-on error|warning|info]
+                                                                      lint models and process diagrams; exit 2 when problems
+                                                                      reach the level (default error)
   ddl      <file.dmj> --model NAME [--drop] [--quote] [--out FILE]    generate the DDL script of a physical model
   diff     <a.dmj> <b.dmj> --model NAME [--target NAME] [--sql]       changes that turn model NAME of b into model NAME of a; exit 2 when any
   drift    <file.dmj> --model NAME --ddl schema.sql [--sql]           compare a physical model with a database DDL dump; exit 2 on drift
   import   <file> [--format F] [--platform P] [--infer] [--out FILE.dmj]
                                                                       reverse engineer a DDL script (F = sql) or a schema file
                                                                       (F = ${INTEROP_FORMATS.map((f) => f.id).join(", ")}); F is guessed when omitted
+  import   <file.bpmn> [--into FILE.dmj] [--out FILE.dmj]             read a BPMN 2.0 process (F = bpmn) into a new document,
+                                                                      or into the document given by --into
   export   <file.dmj> --format csv|stm|jsonschema|dbt|html|avro|mongodb|crud|docx|dbml|xsd|owl [--model NAME] [--out FILE]
+  export   <file.dmj> --format bpmn [--process NAME] [--out FILE]     a process diagram as BPMN 2.0 XML, with its layout
   models   <file.dmj>                                                 list the models in a file
+  processes <file.dmj>                                                list the process diagrams in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
 Live PostgreSQL (needs "npm install pg" next to modeler.mjs; connection from --url or MODELER_DB_URL):
@@ -15927,6 +17570,21 @@ function pick(doc, name, physical = false) {
 	if (physical && model.kind !== "physical") throw new UsageError(`Model "${model.name}" is ${model.kind}; this command needs a physical model.`);
 	return model;
 }
+/** A process diagram by name; the only top diagram when no name is given. */
+function pickProcess(doc, name) {
+	const all = doc.processDiagrams ?? [];
+	if (!all.length) throw new UsageError("This file has no process diagrams.");
+	if (typeof name !== "string") {
+		const parents = diagramParents(doc);
+		const tops = all.filter((d) => !parents.has(d.id));
+		if (tops.length === 1) return tops[0];
+		throw new UsageError(`--process is required. Process diagrams: ${all.map((d) => d.name).join(", ")}`);
+	}
+	const d = all.find((x) => x.name === name) ?? all.find((x) => x.name.toLowerCase() === name.toLowerCase());
+	if (!d) throw new UsageError(`No process diagram named "${name}". Process diagrams: ${all.map((x) => x.name).join(", ")}`);
+	return d;
+}
+var looksLikeBpmn = (path, head) => /\.bpmn2?$/i.test(path) || head.includes("http://www.omg.org/spec/BPMN/20100524/MODEL") && /<([\w.-]+:)?definitions[\s>]/.test(head);
 function emit(text, out) {
 	if (typeof out === "string") {
 		writeFileSync(out, text);
@@ -15996,22 +17654,43 @@ async function run(argv) {
 				info: 2
 			}[String(opt["fail-on"] ?? "error")];
 			if (level === void 0) throw new UsageError("--fail-on must be error, warning or info.");
-			const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
+			if (opt.model && opt.process) throw new UsageError("Give --model or --process, not both.");
+			const models = opt.process ? [] : opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
 			let failing = 0;
+			const rank = {
+				error: 0,
+				warning: 1,
+				info: 2
+			};
 			for (const m of models) for (const issue of validateModel(m, doc.rules, {
 				naming: doc.naming,
 				propertyDefs: doc.propertyDefs
 			})) {
-				if ({
-					error: 0,
-					warning: 1,
-					info: 2
-				}[issue.severity] > level) continue;
+				if (rank[issue.severity] > level) continue;
 				failing++;
 				emit(`${issue.severity.toUpperCase()}\t${m.name}\t${issue.message}`, void 0);
 			}
-			process.stderr.write(`${failing} problem(s) in ${models.length} model(s)\n`);
+			const one = opt.process ? pickProcess(doc, opt.process) : void 0;
+			const diagrams = opt.model ? [] : one ? [one] : processDiagramsInOrder(doc);
+			for (const d of diagrams) for (const issue of one ? bpmnIssuesDeep(doc, d) : bpmnIssues(doc, d)) {
+				if (rank[issue.severity] > level) continue;
+				failing++;
+				emit(`${issue.severity.toUpperCase()}\tprocess ${d.name}\t${issue.message}`, void 0);
+			}
+			process.stderr.write(`${failing} problem(s) in ${models.length} model(s)${diagrams.length ? ` and ${diagrams.length} process diagram(s)` : ""}\n`);
 			return failing ? 2 : 0;
+		}
+		case "processes": {
+			const doc = load(files[0]);
+			const parents = diagramParents(doc);
+			for (const d of processDiagramsInOrder(doc)) {
+				const p = parents.get(d.id);
+				const owner = p ? (doc.processDiagrams ?? []).find((x) => x.id === p.diagramId) : void 0;
+				const node = owner?.nodes.find((n) => n.id === p.nodeId);
+				emit(`${d.name}\t${d.nodes.length} elements\t${d.flows.length} flows\t${d.pools.length} pools${owner ? `\tcontent of "${node?.name ?? ""}" in ${owner.name}` : ""}`, void 0);
+			}
+			if (!doc.processDiagrams?.length) process.stderr.write("no process diagrams\n");
+			return 0;
 		}
 		case "ddl": {
 			const doc = load(files[0]);
@@ -16093,6 +17772,26 @@ async function run(argv) {
 			if (!files[0]) throw new UsageError("Missing input file.");
 			const stem = files[0].replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
 			const asked = typeof opt.format === "string" ? opt.format : void 0;
+			if (asked === "bpmn" || !asked && looksLikeBpmn(files[0], new TextDecoder().decode(readHead(files[0], 2048)))) {
+				let bytes;
+				try {
+					bytes = new Uint8Array(readFileSync(files[0]));
+				} catch (err) {
+					throw new UsageError(`Cannot read ${files[0]}: ${err.message}`);
+				}
+				const doc = typeof opt.into === "string" ? load(opt.into) : createDocument(stem);
+				let res;
+				try {
+					res = importBpmn(doc, decodeXml(bytes), stem);
+				} catch (err) {
+					throw new UsageError(`${files[0]}: ${err.message}`);
+				}
+				for (const n of res.notes) process.stderr.write(`note: ${n}\n`);
+				emit(serializeDocument(doc), opt.out);
+				const d = res.diagram;
+				process.stderr.write(`process "${d.name}": ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools${res.diagrams.length > 1 ? `, ${res.diagrams.length - 1} sub-process diagram(s)` : ""} (bpmn)\n`);
+				return 0;
+			}
 			const parquet = asked === "parquet" || !asked && (/\.parquet$/i.test(files[0]) || isParquetBytes(readHead(files[0], 4)));
 			const sql = parquet ? "" : readFileSync(files[0], "utf8");
 			const format = parquet ? "parquet" : asked ?? (/\.(sql|ddl)$/i.test(files[0]) ? "sql" : detectInterop(sql, files[0]) ?? "sql");
@@ -16128,8 +17827,12 @@ async function run(argv) {
 			const doc = load(files[0]);
 			const format = String(opt.format ?? "");
 			const model = () => pick(doc, opt.model);
+			if (format === "bpmn") {
+				emit(bpmnXml(doc, pickProcess(doc, opt.process)), opt.out);
+				return 0;
+			}
 			const text = format === "csv" ? dictionaryCsv(doc) : format === "stm" ? stmCsv(doc) : format === "html" ? generateReport(doc) : format === "jsonschema" ? jsonSchema(model()) : format === "dbt" ? dbtSchemaYaml(model()) : format === "avro" ? avroSchema(model()) : format === "mongodb" ? mongoValidators(model()) : format === "dbml" ? dbmlExport(model()) : format === "xsd" ? xmlSchema(model(), doc.domains) : format === "owl" ? owlTurtle(model()) : format === "crud" ? crudCsv(doc, model()) : format === "docx" ? generateDocx(doc, (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) : null;
-			if (text === null) throw new UsageError("--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud, docx, dbml, xsd or owl.");
+			if (text === null) throw new UsageError("--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud, docx, dbml, xsd, owl or bpmn.");
 			emit(text, opt.out);
 			return 0;
 		}

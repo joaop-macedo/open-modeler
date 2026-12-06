@@ -9,6 +9,7 @@ import { formatType } from './datatypes';
 import { nodeLabel, validMappings } from './governance';
 import { fkAttrIds } from './model';
 import { zip } from './zip';
+import { processActivities, processDiagramsInOrder } from './bpmn';
 
 const x = (s: string): string =>
   s
@@ -145,6 +146,19 @@ export function generateDocx(doc: ModelDocument, generatedAt = '', options: Repo
       ]),
       [2500, 2500, 2700, 1800],
     ));
+  }
+  const processDiagrams = want('processes') ? processDiagramsInOrder(doc) : [];
+  if (processDiagrams.length) {
+    body.push(para('Process Diagrams', 'Heading1'));
+    for (const d of processDiagrams) {
+      body.push(para(d.name, 'Heading2'));
+      if (d.documentation) body.push(para(d.documentation));
+      body.push(para(`BPMN 2.0 · ${d.nodes.length} elements, ${d.flows.length} flows, ${d.pools.length} pools`, 'Subtle'));
+      const rows = processActivities(doc, d);
+      if (rows.length) {
+        body.push(table(['Activity', 'Type', 'Pool / lane', 'Business process', 'Data (CRUD)'], rows.map((r) => [r.name, r.type, r.lane, r.process, r.data]), [2200, 1400, 1900, 1800, 2300]));
+      }
+    }
   }
   const documentXml =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +

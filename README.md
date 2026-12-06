@@ -1,7 +1,8 @@
-# Modeler 1.0
+# Modeler 1.1
 
 A data modeling tool in the style of ER/Studio Data Architect: conceptual, logical and physical models, forward
-and reverse engineering, compare and merge, plus governance (glossary, classification, stewardship, lineage).
+and reverse engineering, compare and merge, governance (glossary, classification, stewardship, lineage), and
+BPMN 2.0 process diagrams linked to the data through the CRUD matrix.
 The app is one self-contained HTML file. No server, no install, no network. The same engine ships as a
 command line for CI/CD.
 
@@ -14,11 +15,24 @@ or its `.dm1` file format.
 - **Command line:** `node dist-cli/modeler.mjs help` (shipped as `modeler.mjs`; needs Node 18+, no other dependency).
   The live PostgreSQL commands also need the driver: `npm install pg` in the folder that holds `modeler.mjs`.
 - **Develop:** `npm install`, `npm run dev`. **Verify:** `npm test`, `npm run build`, `bash scripts/test_cli.sh`,
-  `python e2e/smoke.py` to `smoke6.py`, `python e2e/perf.py [tables]`, `python scripts/check_sql.py tests/out`,
+  `python e2e/smoke.py` to `smoke7.py`, `python e2e/perf.py [tables]`, `python e2e/perf_bpmn.py [elements]`,
+  `python scripts/check_sql.py tests/out`,
   `python scripts/check_exports.py tests/out`, `node scripts/check_mongo.mjs tests/out/warehouse.mongodb.js`.
   `python scripts/make_parquet_fixtures.py` rewrites the Parquet test files (needs pyarrow and duckdb).
 
-## New in 1.0
+## New in 1.1: BPMN 2.0 process diagrams
+
+| Area | What was added |
+|---|---|
+| Elements | Start, intermediate (catching or throwing) and end events with message, timer, error, signal, escalation, conditional, terminate and compensation triggers; task, user, service, script, manual, business rule, send and receive tasks; sub-processes; exclusive, parallel, inclusive and event-based gateways; data objects and data stores; text annotations; pools and lanes |
+| Flows | One Connect tool: the flow kind follows BPMN. Sequence flow inside a pool, message flow between pools (also to a whole pool), data association between data and an activity or event (CRUD letters, R for input, U for output by default), association to an annotation. BPMN-forbidden links are refused with the reason. Conditions, default flows, names |
+| Editor | Palette and single-key tools (S, I, E, T, B, X, P, O, G, J, D, A, L, C), place, move, marquee, align and distribute, copy/cut/paste/duplicate, undo, pool resize, lanes editor, Ctrl+wheel zoom, fit. Orthogonal routes; gateway branches leave by a corner |
+| Sub-processes | Each sub-process can hold its own diagram: click its + marker to open it, the toolbar button to go back up. Contents nest to 20 levels, copy with their sub-process, and are deleted with it (undo brings them back) |
+| Data link | Activities link to business processes (rows of the CRUD matrix); data objects and stores link to tables or entities of any model. **Check… > Update CRUD Matrix** adds the diagram's CRUD letters to the matrix, contents of sub-processes included. It never removes letters |
+| Checks | 23 BPMN checks: start and end events per pool, dangling elements, sequence flows across pools, message flows inside one pool, gateway conditions and defaults, event-based gateway targets, elements outside every pool, data not linked, links to deleted processes or entities. Each issue selects the element, also inside sub-process contents |
+| BPMN XML | Export and import of BPMN 2.0 with diagram interchange (positions, lanes, waypoints). Sub-process contents are written inside the sub-process with their own BPMNDiagram, as BPMN editors that drill down expect. Links to processes, entities and CRUD letters travel as extension elements and come back by id, then by name. Import keeps what Modeler cannot draw out with a note: boundary events become intermediate events, call activities collapsed sub-processes, message flows into a sub-process's content end at the sub-process |
+| Elsewhere | Explorer section with sub-process contents nested; SVG, PNG, JPEG and print of the open diagram; report section with the diagram and an activity table (HTML and Word); the sample has an Order to Cash process with a sub-process; command line `processes`, `export --format bpmn`, `import file.bpmn`, `validate --process` |
+
 
 | Area | What was added |
 |---|---|
@@ -90,6 +104,10 @@ modeler import openapi.yaml --out api.dmj              # also .json, .avsc, .pro
 modeler import events.parquet --out lake.dmj           # reads only the footer of the Parquet file
 modeler export model.dmj --format docx --out dictionary.docx   # also avro, mongodb, crud, html, csv, stm
 modeler export model.dmj --format dbml --model Warehouse       # also xsd, owl
+modeler processes model.dmj                            # process diagrams, sub-process contents marked
+modeler export model.dmj --format bpmn --process "Order to Cash" --out order.bpmn
+modeler import order.bpmn --into model.dmj --out model.dmj     # adds the process to an existing file
+modeler validate model.dmj --process "Order to Cash" --fail-on warning
 export MODELER_DB_URL=postgres://me@db:5432/sales     # keeps the password out of the command line
 modeler db-drift model.dmj --model Warehouse --schema public --sql
 modeler db-apply model.dmj --model Warehouse --yes     # add --allow-drop to permit dropping tables or columns
@@ -99,8 +117,6 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
 
 ## What is still missing
 
-- **BPMN process diagrams.** They belong to ER/Studio Business Architect, a separate product, not to Data Architect
-  Professional. Processes exist as CRUD matrix rows.
 - **Live connections other than PostgreSQL, and any live connection from the app.** A browser page cannot open
   database connections, so live work runs in the command line. Other engines need their own catalog readers and
   real servers to test against; none were available.
@@ -117,14 +133,31 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   note; many-to-many DBML references need an associative table. Hive: the primary key in `CREATE TABLE` is unnamed
   (Hive's grammar), so an ALTER script cannot drop it by name. 5,000-table diagrams pan at about 45 frames per
   second and drag at about 39 in headless Chrome with software rendering; 1,000 tables stay at 60.
+- **BPMN limits:** a sub-process is drawn collapsed; its content is a diagram of its own, never drawn expanded
+  inside the parent. Flows are routed automatically (no bend points); only pools resize, other shapes keep their
+  standard size (imported sizes are kept). No boundary events (imported as free intermediate events), no
+  choreography or conversation diagrams, no groups, nested lanes are flattened, no loop or multi-instance markers,
+  no execution attributes (Camunda, Zeebe), no simulation. Data associations between a sub-process's content and
+  the outer process are drawn to the sub-process. The XML reader takes UTF-8, UTF-16 and any encoding the XML
+  declaration names that the browser knows; it refuses DOCTYPEs. Files from bpmn.io/Camunda (via bpmn-moddle),
+  Signavio, Bizagi, Yaoqiang and Case Agile test files were read; Signavio, Camunda Modeler and other tools were not
+  run to open Modeler's output.
 
 ## Verification status
 
-- **Unit tests (197, vitest):** key propagation, type mapping, naming, generation, DDL, reverse engineering, compare,
+- **Unit tests (232, vitest):** key propagation, type mapping, naming, generation, DDL, reverse engineering, compare,
   ALTER and merge, governance, exports, subtypes, schema objects, rules, layouts, file validation, every schema
   import, and for 1.0: descending keys, domain rules and database types, property definitions, roles on every
   platform, business data objects, copy/paste, find and replace, the CSV round trip, Parquet, DBML, YAML, XSD, OWL,
-  MongoDB containment, Hive, report options.
+  MongoDB containment, Hive, report options. For 1.1 (35 tests): connect rules, routing, checks, lanes, copy and
+  paste, CRUD update, sub-processes, hostile `.dmj` content (loops between sub-process contents are cut), BPMN XML
+  in both directions, ids made safe for XML, encodings, the SVG drawing.
+- **BPMN against bpmn-moddle (the parser of bpmn.io and Camunda Modeler):** every export reads with zero warnings;
+  a file written by bpmn-moddle imports cleanly, so does one re-saved by it after export (links kept); 120 random
+  diagrams built with Connect export, read back with equal elements and positions. A corpus of 58 BPMN files from
+  the bpmn-moddle test suite (MIT, includes Signavio, Bizagi, Yaoqiang, Case Agile files): every one imports or is
+  refused with a message, and every import exports again without warnings. 700 random and damaged XML inputs only
+  ever give a plain error.
 - **Property-based tests (fast-check, fixed seed):** 100 random models per platform, 14 platforms: model -> DDL ->
   reverse engineer -> compare finds no difference, and an ALTER script can be written both ways. Random documents
   survive save -> load -> save; DBML export -> import and CSV export -> import change nothing. Fuzzing: the SQL
@@ -141,20 +174,27 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   `FULLTEXT` and Oracle `BITMAP` indexes, Oracle `ALTER TABLE ... MODIFY`) are listed by the checker as not checked.
   Synapse and Fabric are checked after removing `NOT ENFORCED`, Hive after removing `DISABLE NOVALIDATE` (both
   documented by their vendors). Db2 and SAP HANA have no grammar in sqlglot.
-- **Other outputs (50 checks):** DBML parsed by dbdiagram's own parser (`@dbml/core`) for all 14 platforms; XML
+- **Other outputs (53 checks):** DBML parsed by dbdiagram's own parser (`@dbml/core`) for all 14 platforms; XML
   Schema compiled by lxml for 14 platforms, a sample document validates and one with a repeated key is rejected;
   OWL parsed by rdflib with the expected classes, properties and keys; Avro read by fastavro; `.docx` opened by
-  python-docx; the MongoDB script run against a stand-in `db`.
-- **Command line:** 59 checks on the built script, including Parquet, DBML (round trip equals the design), XSD and
-  OWL, and `db-import` / `db-drift` / `db-apply` against an embedded PostgreSQL server through the real driver.
-- **Browser (Playwright, Chrome, `file://`, CSP on):** 70 workflow steps in six passes, zero console errors, zero
-  network requests; axe-core finds no WCAG 2.1 A/AA violation on the main screen and 28 dialogs and tabs.
+  python-docx; the MongoDB script run against a stand-in `db`; 34 exported BPMN files validate against the OMG
+  BPMN 2.0 XML Schema (with DI) in lxml.
+- **Command line:** 72 checks on the built script, including Parquet, DBML (round trip equals the design), XSD and
+  OWL, BPMN export (schema-valid), import into a new or an existing file, a Signavio file, a DOCTYPE refused, and
+  `db-import` / `db-drift` / `db-apply` against an embedded PostgreSQL server through the real driver.
+- **Browser (Playwright, Chrome, `file://`, CSP on):** 80 workflow steps in seven passes, zero console errors, zero
+  network requests; axe-core finds no WCAG 2.1 A/AA violation on the main screen, the process editor, 35 dialogs
+  and tabs (38 views).
 - **Older files:** files written by the real 0.1, 0.2 and 0.3 builds open in the browser; a file written by the real
   0.4 command line opens in 1.0, validates and compares equal to the same import done by 1.0.
 - **Performance (headless Chrome, software rendering):** 1,000 tables import + layout + first render in 0.43 s, pan
   and drag at 60 frames per second; 5,000 tables in 1.36 s, pan 21.5 ms and drag 25.9 ms median frame at 100% zoom.
+  Process diagrams: 2,000 elements import and draw in 0.29 s, 5,000 (the per-diagram limit) in 0.70 s; pan and
+  drag at 16 to 19 ms median frame at both sizes. Off-screen shapes are not drawn, far zoomed out shows outlines,
+  and dashed lines are cut to the visible area and drawn solid while the view moves.
 
-Not verified: nothing ran against a live server other than PostgreSQL. No MongoDB server, no Hive, no dbt run, no
+Not verified: nothing ran against a live server other than PostgreSQL. Exported BPMN was checked by bpmn-moddle and
+the OMG schema, not opened in bpmn.io's web modeler, Camunda Modeler, Signavio or ARIS. No MongoDB server, no Hive, no dbt run, no
 real Teradata, Db2, HANA, Fabric, Oracle, SQL Server or MySQL instance. The Word file was not opened in Microsoft
 Word. Not tested on Windows, Edge or Firefox. Review generated SQL before running it.
 
@@ -172,6 +212,9 @@ Word. Not tested on Windows, Edge or Firefox. Review generated SQL before runnin
 - Default values, check expressions, view SQL and deployment hooks go into DDL as written. A model file from someone
   else can therefore carry arbitrary SQL: read scripts before running them.
 - Classification tags document sensitivity; they do not enforce it. The tool stores metadata, never row data.
+- BPMN files are read by a small XML parser of our own: no DOCTYPE, no entity declarations (so no external
+  entities and no entity expansion), at most 64 MB, 500,000 elements and 256 levels. Ids, names and coordinates are
+  checked like a model file. On export, internal ids become valid XML ids and every text is escaped.
 - Schema files (JSON Schema, OpenAPI, Avro, Protobuf, dbt, DBML, Parquet) are untrusted too: walked with depth and
   size limits, references followed inside the file only, `__proto__`-style keys ignored. YAML is read with the core
   schema, no custom tags and at most 100 aliases. Parquet footers are bounds-checked byte by byte; encrypted footers
@@ -191,14 +234,16 @@ src/core/      pure TypeScript, no DOM, unit-tested; shared by the app and the c
   patterns.ts process.ts                                    domain checks, SCD/audit columns; CRUD matrix
   interop.ts docx.ts zip.ts pgcatalog.ts                    schema formats, Word writer, live PostgreSQL reader
   parquet.ts dbml.ts semantic.ts bulk.ts                    Parquet footer reader, DBML, XSD/OWL, bulk edit and CSV
+  bpmn.ts                                                   process diagrams: editing, rules, CRUD link, BPMN XML in/out
 src/state/     store: immutable document (immer), undo/redo, autosave
 src/ui/        React UI: canvas (SVG), explorer, editors, dialogs, governance
+  Process.tsx BpmnDraw.tsx bpmnActions.ts                   process editor, BPMN shapes, process commands
 cli/           command line entry point; db.ts loads the optional pg driver
 tests/ e2e/ scripts/    vitest suites, Playwright passes, CSP step, SQL checker, CLI test
 ```
 
 File format: `.dmj`, JSON (`format: "modeler-dm"`, `version: 1`). Later versions add optional fields only; 0.1 to
-0.4 files open unchanged. A newer file opened in an older version loses the new fields on save.
+1.0 files open unchanged. 1.1 adds `processDiagrams`. A newer file opened in an older version loses the new fields on save.
 
 ## 0.1 feature list
 

@@ -8,6 +8,8 @@ import { createDocument, mainSubmodel } from '../core/model';
 export type Tool = 'select' | 'pan' | 'entity' | 'view' | 'rel-identifying' | 'rel-mandatory' | 'rel-optional' | 'rel-m2m' | 'subtype' | 'note';
 
 export type Dialog =
+  | { type: 'bpmn'; diagramId: Id; id: Id }
+  | { type: 'processDiagram'; id: Id }
   | { type: 'entity'; id: Id }
   | { type: 'relationship'; id: Id }
   | { type: 'ddl' }
@@ -59,6 +61,10 @@ export interface UIState {
   fileName: string;
   dirty: boolean;
   toast: string | null;
+  /** Process diagram shown in the workspace instead of the data model diagram. */
+  processId: Id | null;
+  /** Selected elements (nodes, flows, pools) of that process diagram. */
+  bpmnSel: Id[];
 }
 
 export interface AppState {
@@ -108,6 +114,8 @@ function freshUI(doc: ModelDocument, fileName: string, prefs: Prefs): UIState {
     fileName,
     dirty: false,
     toast: null,
+    processId: null,
+    bpmnSel: [],
   };
 }
 
@@ -173,14 +181,22 @@ function reconcile(doc: ModelDocument, ui: UIState): UIState {
   if (dialog?.type === 'group' && !model.groups?.some((g) => g.id === (dialog as { id: Id }).id)) dialog = null;
   if ((dialog?.type === 'entity' || dialog?.type === 'impact') && !entityIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'relationship' && !relIds.has(dialog.id)) dialog = null;
+  const diagrams = doc.processDiagrams ?? [];
+  const processId = ui.processId && diagrams.some((d) => d.id === ui.processId) ? ui.processId : null;
+  if (dialog?.type === 'processDiagram' && !diagrams.some((d) => d.id === (dialog as { id: Id }).id)) dialog = null;
+  if (dialog?.type === 'bpmn') {
+    const dd = diagrams.find((d) => d.id === (dialog as { diagramId: Id }).diagramId);
+    const eid = (dialog as { id: Id }).id;
+    if (!dd || !(dd.nodes.some((n) => n.id === eid) || dd.flows.some((f) => f.id === eid) || dd.pools.some((p) => p.id === eid))) dialog = null;
+  }
   if (dialog?.type === 'cluster' && !model.clusters?.some((c) => c.id === (dialog as { id: Id }).id)) dialog = null;
   if (
     model.id === ui.modelId && sub.id === ui.submodelId && selEntities === ui.selEntities &&
-    selRels === ui.selRels && relFrom === ui.relFrom && dialog === ui.dialog && selNote === ui.selNote
+    selRels === ui.selRels && relFrom === ui.relFrom && dialog === ui.dialog && selNote === ui.selNote && processId === ui.processId
   ) {
     return ui;
   }
-  return { ...ui, modelId: model.id, submodelId: sub.id, selEntities, selRels, selNote, relFrom, dialog };
+  return { ...ui, modelId: model.id, submodelId: sub.id, selEntities, selRels, selNote, relFrom, dialog, processId };
 }
 
 /** Applies an undoable change to the document. */
@@ -209,7 +225,7 @@ export function updateModel(recipe: (model: DataModel, doc: ModelDocument) => vo
   }, uiPatch);
 }
 
-const NO_RECONCILE = new Set(['view', 'toast', 'prefs', 'tool', 'fileName', 'dirty']);
+const NO_RECONCILE = new Set(['view', 'toast', 'prefs', 'tool', 'fileName', 'dirty', 'bpmnSel']);
 
 export function setUI(patch: Partial<UIState>): void {
   const ui = { ...state.ui, ...patch };
@@ -278,6 +294,8 @@ export function selectModel(modelId: Id, submodelId?: Id): void {
     selNote: null,
     relFrom: null,
     tool: 'select',
+    processId: null,
+    bpmnSel: [],
   });
   requestFit();
 }

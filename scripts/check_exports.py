@@ -1,6 +1,7 @@
 """Third-party checks of non-SQL exports written by `npm test`.
   - warehouse.avsc    parsed by fastavro (the reference Avro implementation for Python)
   - dictionary.docx   opened by python-docx
+  - bpmn/*.bpmn       validated against the OMG BPMN 2.0 XML Schema by lxml
 Usage: python scripts/check_exports.py tests/out
 """
 import json
@@ -71,5 +72,24 @@ for ttl in sorted((out / "owl").glob("*.ttl")):
         "keys": len(set(g.subjects(OWL.hasKey, None))),
     }
     check(f"OWL {ttl.stem}: parses and matches the model", got == want, f"{got} vs {want}")
+
+# BPMN 2.0: every file the exporter wrote validates against the OMG schema (BPMN20.xsd with DI).
+bpmn_xsd = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "bpmn-xsd" / "BPMN20.xsd"
+bpmn_schema = etree.XMLSchema(etree.parse(str(bpmn_xsd)))
+bpmn_files = sorted((out / "bpmn").glob("*.bpmn"))
+bad = []
+for f in bpmn_files:
+    if not bpmn_schema.validate(etree.parse(str(f))):
+        bad.append(f"{f.name}: {bpmn_schema.error_log.last_error}")
+check(f"BPMN: {len(bpmn_files)} exported files validate against the OMG BPMN 2.0 schema", len(bpmn_files) >= 30 and not bad, "; ".join(bad[:3]))
+sample = etree.parse(str(out / "bpmn" / "order_to_cash.bpmn"))
+ns = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL", "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI"}
+check("BPMN: sample has 2 participants, 2 lanes, 3 message flows, 2 diagrams",
+      [len(sample.findall(p, ns)) for p in (".//bpmn:participant", ".//bpmn:lane", ".//bpmn:messageFlow", "bpmndi:BPMNDiagram")] == [2, 2, 3, 2])
+
+proc = docx.Document(str(out / "process_report.docx"))
+ptext = [p.text for p in proc.paragraphs]
+check("DOCX: process diagrams section with activity tables", "Process Diagrams" in ptext and "Pick and pack" in ptext
+      and [c.text for c in proc.tables[-1].rows[0].cells] == ["Activity", "Type", "Pool / lane", "Business process", "Data (CRUD)"])
 
 sys.exit(1 if fail else 0)

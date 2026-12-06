@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { DataModel, Id } from '../core/types';
 import { KIND_LABEL, PLATFORM_LABEL } from '../core/types';
 import { activeSubmodel, centerOn, getState, selectModel, setUI, useStore } from '../state/store';
 import { buildScene } from './Diagram';
+import { ProcessExplorer } from './Process';
 
 function reveal(model: DataModel, entityId: Id): void {
   const s = getState();
@@ -22,7 +23,7 @@ function Section({ title, count, children, defaultOpen = true }: { title: string
   );
 }
 
-/** Model explorer: models, submodels, entities, views, relationships and the data dictionary. */
+/** Model explorer: models, submodels, entities, views, relationships, process diagrams and the data dictionary. */
 export function Explorer() {
   const doc = useStore((s) => s.doc);
   // Narrow subscriptions: the explorer must not re-render while the canvas pans or zooms.
@@ -34,7 +35,7 @@ export function Explorer() {
   const selRels = useMemo(() => new Set(selRelIds), [selRelIds]);
   const [filter, setFilter] = useState('');
   const needle = filter.trim().toLowerCase();
-  const match = (name: string) => !needle || name.toLowerCase().includes(needle);
+  const match = useCallback((name: string) => !needle || name.toLowerCase().includes(needle), [needle]);
   const LIMIT = 500;
 
   return (
@@ -72,7 +73,7 @@ export function Explorer() {
                     {tables.slice(0, LIMIT).map((e) => (
                       <button
                         key={e.id} className={selEntities.has(e.id) ? 'tree-item sel' : 'tree-item'}
-                        onClick={() => { setUI({ selEntities: [e.id], selRels: [] }); reveal(m, e.id); }}
+                        onClick={() => { setUI({ selEntities: [e.id], selRels: [], processId: null }); reveal(m, e.id); }}
                         onDoubleClick={() => setUI({ dialog: { type: 'entity', id: e.id } })}
                         title="Click to locate, double-click to edit"
                       >
@@ -84,7 +85,7 @@ export function Explorer() {
                   {views.length > 0 && (
                     <Section title="Views" count={views.length}>
                       {views.slice(0, LIMIT).map((e) => (
-                        <button key={e.id} className={selEntities.has(e.id) ? 'tree-item sel' : 'tree-item'} onClick={() => { setUI({ selEntities: [e.id], selRels: [] }); reveal(m, e.id); }} onDoubleClick={() => setUI({ dialog: { type: 'entity', id: e.id } })}>
+                        <button key={e.id} className={selEntities.has(e.id) ? 'tree-item sel' : 'tree-item'} onClick={() => { setUI({ selEntities: [e.id], selRels: [], processId: null }); reveal(m, e.id); }} onDoubleClick={() => setUI({ dialog: { type: 'entity', id: e.id } })}>
                           {e.name}
                         </button>
                       ))}
@@ -99,7 +100,7 @@ export function Explorer() {
                     {rels.slice(0, LIMIT).map((r) => (
                       <button
                         key={r.id} className={selRels.has(r.id) ? 'tree-item sel' : 'tree-item'}
-                        onClick={() => { setUI({ selRels: [r.id], selEntities: [] }); reveal(m, r.childId); }}
+                        onClick={() => { setUI({ selRels: [r.id], selEntities: [], processId: null }); reveal(m, r.childId); }}
                         onDoubleClick={() => setUI({ dialog: { type: 'relationship', id: r.id } })}
                       >
                         {r.name}
@@ -111,6 +112,7 @@ export function Explorer() {
             </div>
           );
         })}
+        <ProcessExplorer match={match} />
         <div className="tree-model">
           <div className="tree-model-head">
             <button className="tree-model-name" onClick={() => setUI({ dialog: { type: 'domains' } })}>

@@ -26,6 +26,7 @@ export const JS_FILE: FileType = { description: 'mongosh script', mime: 'text/ja
 export const DBML_FILE: FileType = { description: 'DBML', mime: 'text/plain', extensions: ['.dbml'] };
 export const XSD_FILE: FileType = { description: 'XML Schema', mime: 'application/xml', extensions: ['.xsd'] };
 export const TTL_FILE: FileType = { description: 'Turtle (RDF)', mime: 'text/turtle', extensions: ['.ttl'] };
+export const BPMN_FILE: FileType = { description: 'BPMN 2.0 process', mime: 'application/xml', extensions: ['.bpmn', '.xml'] };
 export const SCHEMA_FILE: FileType = { description: 'Schema file', mime: 'application/json', extensions: ['.json', '.yaml', '.yml', '.avsc', '.proto', '.parquet', '.dbml'] };
 
 type Handle = { name: string; createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>; getFile(): Promise<File> };
@@ -121,6 +122,14 @@ export async function openTextFile(type: FileType, rememberHandle = false): Prom
   // Remember where the model came from only once it has been read.
   if (rememberHandle && picked.handle) modelHandle = picked.handle;
   return { name: picked.file.name, text };
+}
+
+/** Opens a file as bytes (for formats that declare their own text encoding, such as XML). */
+export async function openBytesFile(type: FileType): Promise<{ name: string; bytes: Uint8Array } | null> {
+  const picked = await pickFile(type, false);
+  if (!picked) return null;
+  if (picked.file.size > MAX_FILE_BYTES) throw new Error('File is too large.');
+  return { name: picked.file.name, bytes: new Uint8Array(await picked.file.arrayBuffer()) };
 }
 
 /**
