@@ -1,0 +1,654 @@
+import { useMemo, useState } from 'react';
+import type {
+  Cardinality, Domain, Id, ModelKind, NamingStandards, Notation, Platform, RefAction, RelType,
+} from '../core/types';
+import { CARDINALITIES, PLATFORM_LABEL, PLATFORMS, REF_ACTIONS } from '../core/types';
+import { applyOps, compareModels, describeOp, opsToSql } from '../core/compare';
+import { formatType, LOGICAL_TYPES } from '../core/datatypes';
+import { DEFAULT_DDL, generateDDL, type DdlOptions } from '../core/ddl';
+import {
+  addSubmodel, applyDomains, convertModelPlatform, createModel, deleteRelationship, setSubmodelEntities,
+  updateRelationship,
+} from '../core/model';
+import { applyNaming } from '../core/naming';
+import { deriveModel } from '../core/physical';
+import { detectPlatform, importSql, type ImportResult } from '../core/sqlimport';
+import { uid, uniqueName } from '../core/util';
+import { validateModel } from '../core/validate';
+import {
+  activeModel, activeSubmodel, centerOn, getState, requestFit, selectModel, setUI, toast, updateDoc, updateModel,
+  useStore,
+} from '../state/store';
+import { deleteModel, deleteSubmodel } from './actions';
+import { Check, closeDialog, Field, Modal, NumInput } from './common';
+import { buildScene } from './Diagram';
+import { copyText, openTextFile, saveFile, SQL_FILE } from './files';
+
+const PlatformSelect = ({ value, onChange }: { value: Platform; onChange: (p: Platform) => void }) => (
+  <select value={value} onChange={(e) => onChange(e.target.value as Platform)} data-testid="platform">
+    {PLATFORMS.map((p) => <option key={p} value={p}>{PLATFORM_LABEL[p]}</option>)}
+  </select>
+);
+
+const modelLabel = (m: { name: string; kind: ModelKind; platform?: Platform }): string =>
+  `${m.name} (${m.kind === 'physical' && m.platform ? PLATFORM_LABEL[m.platform] : 'Logical'})`;
+
+function ScriptBox({ text, fileName }: { text: string; fileName: string }) {
+  return (
+    <>
+      <textarea className="code" readOnly value={text} rows={16} spellCheck={false} data-testid="script" />
+      <div className="row end">
+        <button onClick={async () => toast((await copyText(text)) ? 'Copied to clipboard' : 'Copy failed')}>Copy</button>
+        <button onClick={() => void saveFile(fileName, text, SQL_FILE)}>Save as .sql…</button>
+      </div>
+    </>
+  );
+}
+
+export function RelationshipEditor({ id }: { id: Id }) {
+  const model = useStore((s) => activeModel(s));
+  const rel = model.relationships.find((r) => r.id === id);
+  const [name, setName] = useState(rel?.name ?? '');
+  const [type, setType] = useState<RelType>(rel?.type ?? 'non-identifying');
+  const [optional, setOptional] = useState(rel?.optional ?? false);
+  const [cardinality, setCardinality] = useState<Cardinality>(rel?.cardinality ?? 'zero-or-more');
+  const [verbPhrase, setVerb] = useState(rel?.verbPhrase ?? '');
+  const [inversePhrase, setInverse] = useState(rel?.inversePhrase ?? '');
+  const [onDelete, setOnDelete] = useState<RefAction>(rel?.onDelete ?? 'NO ACTION');
+  const [onUpdate, setOnUpdate] = useState<RefAction>(rel?.onUpdate ?? 'NO ACTION');
+  if (!rel) return null;
+  const parent = model.entities.find((e) => e.id === rel.parentId);
+  const child = model.entities.find((e) => e.id === rel.childId);
+  const recursive = rel.parentId === rel.childId;
+  const save = () => {
+    let note: string | undefined;
+    updateModel((m) => {
+      note = updateRelationship(m, id, {
+        name: name.trim() || rel.name, type, optional, cardinality,
+        verbPhrase: verbPhrase.trim() || undefined, inversePhrase: inversePhrase.trim() || undefined, onDelete, onUpdate,
+      });
+    });
+    if (note) toast(note);
+    closeDialog();
+  };
+  return (
+    <Modal
+      title="Relationship Editor"
+      width={640}
+      footer={
+        <>
+          <button className="danger" onClick={() => updateModel((m) => deleteRelationship(m, id), { dialog: null })}>Delete relationship</button>
+          <span className="grow" />
+          <button onClick={closeDialog}>Cancel</button>
+          <button className="primary" onClick={save} data-testid="rel-ok">OK</button>
+        </>
+      }
+    >
+      <p className="muted">
+        Parent <b>{parent?.name}</b> → child <b>{child?.name}</b>
+      </p>
+      <Field label={model.kind === 'physical' ? 'Foreign key constraint name' : 'Name'} wide>
+        <input data-autofocus value={name} maxLength={255} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <div className="row">
+        <Field label="Type">
+          <select value={type} onChange={(e) => setType(e.target.value as RelType)} data-testid="rel-type">
+            <option value="identifying" disabled={recursive}>Identifying</option>
+            <option value="non-identifying">Non-identifying</option>
+            {model.kind === 'logical' && <option value="many-to-many">Many-to-many</option>}
+          </select>
+        </Field>
+        <Field label="Child cardinality">
+          <select value={cardinality} onChange={(e) => setCardinality(e.target.value as Cardinality)}>
+            {CARDINALITIES.map((c) => <option key={c} value={c}>{c.replace(/-/g, ' ')}</option>)}
+          </select>
+        </Field>
+        <Check label="Optional parent (nullable foreign key)" checked={type === 'non-identifying' && (optional || recursive)} disabled={type !== 'non-identifying' || recursive} onChange={setOptional} />
+      </div>
+      <div className="row">
+        <Field label="Verb phrase (parent to child)"><input value={verbPhrase} maxLength={255} onChange={(e) => setVerb(e.target.value)} /></Field>
+        <Field label="Inverse phrase"><input value={inversePhrase} maxLength={255} onChange={(e) => setInverse(e.target.value)} /></Field>
+      </div>
+      <div className="row">
+        <Field label="On delete">
+          <select value={onDelete} onChange={(e) => setOnDelete(e.target.value as RefAction)}>{REF_ACTIONS.map((a) => <option key={a}>{a}</option>)}</select>
+        </Field>
+        <Field label="On update">
+          <select value={onUpdate} onChange={(e) => setOnUpdate(e.target.value as RefAction)}>{REF_ACTIONS.map((a) => <option key={a}>{a}</option>)}</select>
+        </Field>
+      </div>
+      <table className="grid static">
+        <thead><tr><th>Parent key</th><th>Child foreign key</th><th>Type</th></tr></thead>
+        <tbody>
+          {rel.pairs.map((p) => {
+            const pa = parent?.attributes.find((a) => a.id === p.parentAttrId);
+            const ca = child?.attributes.find((a) => a.id === p.childAttrId);
+            return <tr key={p.parentAttrId}><td>{pa?.name}</td><td>{ca?.name}{p.roleNamed ? ' (role name)' : ''}</td><td>{ca ? formatType(ca) : ''}</td></tr>;
+          })}
+          {!rel.pairs.length && <tr><td colSpan={3} className="muted pad">{rel.type === 'many-to-many' ? 'Resolved into an associative table when a physical model is generated.' : 'The parent has no primary key yet.'}</td></tr>}
+        </tbody>
+      </table>
+      <p className="muted">Rename a foreign key in the child's editor to give it a role name.</p>
+    </Modal>
+  );
+}
+
+export function DeriveDialog() {
+  const doc = useStore((s) => s.doc);
+  const src = useStore((s) => activeModel(s));
+  const [kind, setKind] = useState<ModelKind>('physical');
+  const [platform, setPlatform] = useState<Platform>(src.platform ?? 'sqlserver');
+  const [name, setName] = useState('');
+  const defaultName = kind === 'physical' ? `Physical - ${PLATFORM_LABEL[platform]}` : 'Logical';
+  const run = () => {
+    const target = deriveModel(doc, src, kind, kind === 'physical' ? platform : undefined, uniqueName(name.trim() || defaultName, doc.models.map((m) => m.name), ' '));
+    updateDoc((d) => void d.models.push(target), { dialog: null });
+    selectModel(target.id);
+    toast(`Generated ${target.entities.length} ${kind === 'physical' ? 'tables' : 'entities'} from ${src.name}`);
+  };
+  return (
+    <Modal title="Generate Model" width={560} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={run} data-testid="derive-ok">Generate</button></>}>
+      <p className="muted">Source: <b>{modelLabel(src)}</b></p>
+      <div className="row">
+        <Field label="Generate">
+          <select value={kind} onChange={(e) => setKind(e.target.value as ModelKind)}>
+            <option value="physical">Physical model</option>
+            {src.kind === 'physical' && <option value="logical">Logical model</option>}
+          </select>
+        </Field>
+        {kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
+      </div>
+      <Field label="Model name" wide><input value={name} placeholder={defaultName} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+      {src.kind === 'logical' && kind === 'physical' && (
+        <p className="muted">Names follow the naming standards (Tools &gt; Naming Standards), data types are mapped to the platform, and many-to-many relationships become associative tables. Generated objects stay linked to their logical source for Compare.</p>
+      )}
+    </Modal>
+  );
+}
+
+export function NewModelDialog() {
+  const doc = useStore((s) => s.doc);
+  const [kind, setKind] = useState<ModelKind>('physical');
+  const [platform, setPlatform] = useState<Platform>('sqlserver');
+  const [name, setName] = useState('');
+  const run = () => {
+    const model = createModel(kind, uniqueName(name.trim() || (kind === 'physical' ? 'Physical' : 'Logical'), doc.models.map((m) => m.name), ' '), platform);
+    updateDoc((d) => void d.models.push(model), { dialog: null });
+    selectModel(model.id);
+  };
+  return (
+    <Modal title="New Model" width={520} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={run}>Create</button></>}>
+      <div className="row">
+        <Field label="Type">
+          <select value={kind} onChange={(e) => setKind(e.target.value as ModelKind)}><option value="logical">Logical</option><option value="physical">Physical</option></select>
+        </Field>
+        {kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
+      </div>
+      <Field label="Name" wide><input data-autofocus value={name} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+    </Modal>
+  );
+}
+
+export function ModelDialog({ id }: { id: Id }) {
+  const doc = useStore((s) => s.doc);
+  const model = doc.models.find((m) => m.id === id);
+  const [name, setName] = useState(model?.name ?? '');
+  const [docName, setDocName] = useState(doc.name);
+  const [notation, setNotation] = useState<Notation>(model?.notation ?? 'ie');
+  const [platform, setPlatform] = useState<Platform>(model?.platform ?? 'sqlserver');
+  if (!model) return null;
+  const save = () => {
+    updateDoc((d) => {
+      const m = d.models.find((x) => x.id === id);
+      if (!m) return;
+      d.name = docName.trim() || d.name;
+      m.name = name.trim() || m.name;
+      m.notation = notation;
+      if (m.kind === 'physical') convertModelPlatform(m, platform);
+    }, { dialog: null });
+  };
+  return (
+    <Modal
+      title="Model Properties"
+      width={560}
+      footer={<><button className="danger" onClick={() => { closeDialog(); deleteModel(id); }}>Delete model</button><span className="grow" /><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={save}>OK</button></>}
+    >
+      <Field label="Document name" wide><input value={docName} maxLength={255} onChange={(e) => setDocName(e.target.value)} /></Field>
+      <Field label="Model name" wide><input data-autofocus value={name} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+      <div className="row">
+        <Field label="Notation">
+          <select value={notation} onChange={(e) => setNotation(e.target.value as Notation)} data-testid="notation">
+            <option value="ie">IE (crow's foot)</option>
+            <option value="idef1x">IDEF1X</option>
+          </select>
+        </Field>
+        {model.kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
+      </div>
+      {model.kind === 'physical' && platform !== model.platform && <p className="muted">Changing the platform converts every column data type to its {PLATFORM_LABEL[platform]} equivalent.</p>}
+    </Modal>
+  );
+}
+
+export function DdlDialog() {
+  const model = useStore((s) => activeModel(s));
+  const selection = useStore((s) => s.ui.selEntities);
+  const [opts, setOpts] = useState<DdlOptions>(DEFAULT_DDL);
+  const [onlySelected, setOnlySelected] = useState(false);
+  const script = useMemo(() => {
+    if (model.kind !== 'physical') return '';
+    try {
+      return generateDDL(model, opts, onlySelected && selection.length ? selection : undefined);
+    } catch (err) {
+      return `-- ${(err as Error).message}`;
+    }
+  }, [model, opts, onlySelected, selection]);
+  const set = (patch: Partial<DdlOptions>) => setOpts((o) => ({ ...o, ...patch }));
+  if (model.kind !== 'physical') {
+    return (
+      <Modal title="Generate Database (DDL)" width={520} footer={<><button onClick={closeDialog}>Close</button><button className="primary" onClick={() => setUI({ dialog: { type: 'derive' } })}>Generate Physical Model…</button></>}>
+        <p>DDL is generated from a physical model. <b>{model.name}</b> is a logical model: generate a physical model for your database platform first.</p>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title={`Generate Database (DDL) - ${modelLabel(model)}`} width={900} footer={<button onClick={closeDialog}>Close</button>}>
+      <div className="row wrap">
+        <Check label="DROP statements" checked={opts.dropFirst} onChange={(v) => set({ dropFirst: v })} />
+        <Check label="Foreign keys" checked={opts.foreignKeys} onChange={(v) => set({ foreignKeys: v })} />
+        <Check label="Indexes" checked={opts.indexes} onChange={(v) => set({ indexes: v })} />
+        <Check label="Definitions as comments" checked={opts.comments} onChange={(v) => set({ comments: v })} />
+        <Check label="Quote all identifiers" checked={opts.quoteAll} onChange={(v) => set({ quoteAll: v })} />
+        <Check label={`Selected objects only (${selection.length})`} checked={onlySelected} disabled={!selection.length} onChange={setOnlySelected} />
+      </div>
+      <ScriptBox text={script} fileName={`${model.name}.sql`} />
+    </Modal>
+  );
+}
+
+export function ImportDialog() {
+  const doc = useStore((s) => s.doc);
+  const [sql, setSql] = useState('');
+  const [platform, setPlatform] = useState<Platform>('sqlserver');
+  const [name, setName] = useState('');
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [error, setError] = useState('');
+  const load = async () => {
+    try {
+      const file = await openTextFile(SQL_FILE);
+      if (!file) return;
+      setSql(file.text);
+      setPlatform(detectPlatform(file.text));
+      if (!name) setName(file.name.replace(/\.[^.]+$/, ''));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  const run = () => {
+    setError('');
+    const res = importSql(sql, platform, uniqueName(name.trim() || `Imported - ${PLATFORM_LABEL[platform]}`, doc.models.map((m) => m.name), ' '));
+    if (!res.tables && !res.views) {
+      setError('No CREATE TABLE or CREATE VIEW statements were found in the script.');
+      return;
+    }
+    updateDoc((d) => void d.models.push(res.model));
+    selectModel(res.model.id);
+    setResult(res);
+  };
+  if (result) {
+    return (
+      <Modal title="Reverse Engineer - Result" width={640} footer={<button className="primary" onClick={closeDialog} data-testid="import-done">Done</button>}>
+        <p data-testid="import-summary">Imported <b>{result.tables}</b> tables, <b>{result.views}</b> views and <b>{result.relationships}</b> relationships into model <b>{result.model.name}</b>.</p>
+        {result.warnings.length > 0 && (
+          <>
+            <p>{result.warnings.length} warning(s):</p>
+            <ul className="issues">{result.warnings.map((w, i) => <li key={i} className="warning">{w}</li>)}</ul>
+          </>
+        )}
+      </Modal>
+    );
+  }
+  return (
+    <Modal
+      title="Reverse Engineer from SQL Script"
+      width={860}
+      footer={<><span className="error">{error}</span><button onClick={closeDialog}>Cancel</button><button className="primary" disabled={!sql.trim()} onClick={run} data-testid="import-ok">Import</button></>}
+    >
+      <div className="row">
+        <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>
+        <Field label="New model name" wide><input value={name} placeholder={`Imported - ${PLATFORM_LABEL[platform]}`} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+        <button onClick={() => void load()}>Load .sql file…</button>
+      </div>
+      <textarea
+        className="code" rows={18} spellCheck={false} placeholder="Paste a DDL script here (CREATE TABLE, ALTER TABLE ... ADD CONSTRAINT, CREATE INDEX, CREATE VIEW)"
+        value={sql} data-testid="import-sql"
+        onChange={(e) => setSql(e.target.value)}
+        onPaste={(e) => setPlatform(detectPlatform(e.clipboardData.getData('text')))}
+      />
+      <p className="muted">The script is parsed locally in this window. To reverse engineer a live database, export its schema as a DDL script first.</p>
+    </Modal>
+  );
+}
+
+export function CompareDialog() {
+  const doc = useStore((s) => s.doc);
+  const active = useStore((s) => activeModel(s));
+  const others = doc.models.filter((m) => m.id !== active.id);
+  const linked = others.find((m) => m.sourceModelId === active.id || active.sourceModelId === m.id) ?? others[0];
+  const [sourceId, setSourceId] = useState(active.id);
+  const [targetId, setTargetId] = useState(linked?.id ?? '');
+  const [off, setOff] = useState<Set<number>>(new Set());
+  const [showSql, setShowSql] = useState(false);
+  const source = doc.models.find((m) => m.id === sourceId);
+  const target = doc.models.find((m) => m.id === targetId);
+  const ops = useMemo(() => {
+    if (!source || !target || source.id === target.id) return [];
+    const rename = source.kind === 'logical' && target.kind === 'physical' ? (n: string) => applyNaming(n, doc.naming) : undefined;
+    return compareModels(source, target, rename);
+  }, [source, target, doc.naming]);
+  const chosen = ops.filter((_, i) => !off.has(i));
+  const pick = (setter: (id: string) => void) => (e: React.ChangeEvent<HTMLSelectElement>) => {
+    setter(e.target.value);
+    setOff(new Set());
+  };
+  if (doc.models.length < 2) {
+    return (
+      <Modal title="Compare and Merge" width={520} footer={<button onClick={closeDialog}>Close</button>}>
+        <p>Comparing needs two models in this document. Generate a physical model, or reverse engineer a SQL script of the database you want to compare against.</p>
+      </Modal>
+    );
+  }
+  const merge = () => {
+    if (!target) return;
+    updateDoc((d) => {
+      const t = d.models.find((m) => m.id === target.id);
+      if (t) applyOps(t, chosen);
+    });
+    setOff(new Set());
+    toast(`Merged ${chosen.length} change(s) into ${target.name}`);
+  };
+  return (
+    <Modal title="Compare and Merge" width={900} footer={<button onClick={closeDialog}>Close</button>}>
+      <div className="row">
+        <Field label="Source (the model that is right)" wide>
+          <select value={sourceId} onChange={pick(setSourceId)} data-testid="cmp-source">{doc.models.map((m) => <option key={m.id} value={m.id}>{modelLabel(m)}</option>)}</select>
+        </Field>
+        <button title="Swap source and target" onClick={() => { setSourceId(targetId); setTargetId(sourceId); setOff(new Set()); }}>⇄</button>
+        <Field label="Target (the model or database to change)" wide>
+          <select value={targetId} onChange={pick(setTargetId)} data-testid="cmp-target">{doc.models.map((m) => <option key={m.id} value={m.id}>{modelLabel(m)}</option>)}</select>
+        </Field>
+      </div>
+      {sourceId === targetId ? (
+        <p className="muted">Pick two different models.</p>
+      ) : (
+        <>
+          <p data-testid="cmp-count">
+            <b>{ops.length}</b> difference(s). Each line is a change to apply to <b>{target?.name}</b> so that it matches <b>{source?.name}</b>.
+            {ops.length > 0 && <> <button className="link" onClick={() => setOff(new Set())}>Select all</button> · <button className="link" onClick={() => setOff(new Set(ops.map((_, i) => i)))}>none</button></>}
+          </p>
+          <div className="diff-list">
+            {ops.map((op, i) => (
+              <label key={i} className={`diff ${op.kind.startsWith('drop') ? 'drop' : op.kind.startsWith('add') ? 'add' : 'change'}`}>
+                <input type="checkbox" checked={!off.has(i)} onChange={(e) => setOff((prev) => { const next = new Set(prev); if (e.target.checked) next.delete(i); else next.add(i); return next; })} />
+                <span>{describeOp(op)}</span>
+              </label>
+            ))}
+            {!ops.length && <p className="muted pad">The models match.</p>}
+          </div>
+          <div className="row end">
+            <span className="muted grow">Views are not compared.</span>
+            <button disabled={!chosen.length || target?.kind !== 'physical'} onClick={() => setShowSql((v) => !v)} title={target?.kind !== 'physical' ? 'The target must be a physical model' : ''} data-testid="cmp-sql">
+              {showSql ? 'Hide' : 'Show'} ALTER script
+            </button>
+            <button className="primary" disabled={!chosen.length} onClick={merge} data-testid="cmp-merge">Merge {chosen.length} into target model</button>
+          </div>
+          {showSql && target?.kind === 'physical' && target.platform && chosen.length > 0 && (
+            <ScriptBox text={opsToSql(chosen, target.platform)} fileName={`alter ${target.name}.sql`} />
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+export function ValidateDialog() {
+  const model = useStore((s) => activeModel(s));
+  const [showInfo, setShowInfo] = useState(false);
+  const issues = useMemo(() => validateModel(model), [model]);
+  const count = (sev: string) => issues.filter((i) => i.severity === sev).length;
+  const shown = issues.filter((i) => showInfo || i.severity !== 'info');
+  const go = (entityId?: Id, relId?: Id) => {
+    const s = getState();
+    const scene = buildScene(model, activeSubmodel(s), s.ui.prefs);
+    const targetId = entityId ?? model.relationships.find((r) => r.id === relId)?.childId;
+    const rect = targetId ? scene.rects.get(targetId) : undefined;
+    setUI({ selEntities: entityId ? [entityId] : [], selRels: relId ? [relId] : [] });
+    if (rect) centerOn({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
+    else if (targetId) toast('That object is not on this submodel.');
+  };
+  return (
+    <Modal title={`Validate Model - ${model.name}`} width={760} footer={<button onClick={closeDialog}>Close</button>}>
+      <div className="row">
+        <span data-testid="validate-summary"><b>{count('error')}</b> errors · <b>{count('warning')}</b> warnings · <b>{count('info')}</b> notes</span>
+        <span className="grow" />
+        <Check label="Show notes" checked={showInfo} onChange={setShowInfo} />
+      </div>
+      <ul className="issues tall">
+        {shown.map((i, n) => (
+          <li key={n} className={i.severity}>
+            <button className="link" onClick={() => go(i.entityId, i.relId)}>{i.message}</button>
+          </li>
+        ))}
+        {!shown.length && <li className="ok">No problems found.</li>}
+      </ul>
+    </Modal>
+  );
+}
+
+export function DomainsDialog() {
+  const doc = useStore((s) => s.doc);
+  const [list, setList] = useState<Domain[]>(doc.domains);
+  const [sel, setSel] = useState<Id | null>(doc.domains[0]?.id ?? null);
+  const current = list.find((d) => d.id === sel);
+  const patch = (p: Partial<Domain>) => setList((l) => l.map((d) => (d.id === sel ? { ...d, ...p } : d)));
+  const add = () => {
+    const d: Domain = { id: uid(), name: uniqueName('Domain', list.map((x) => x.name), ' '), dataType: 'VARCHAR', length: 50, nullable: true };
+    setList((l) => [...l, d]);
+    setSel(d.id);
+  };
+  const save = () => {
+    updateDoc((d) => {
+      d.domains = list.map((x) => ({ ...x, name: x.name.trim() || 'Domain', dataType: x.dataType.trim().toUpperCase() || 'VARCHAR' }));
+      applyDomains(d);
+    }, { dialog: null });
+  };
+  return (
+    <Modal title="Data Dictionary - Domains" width={760} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={save}>OK</button></>}>
+      <p className="muted">A domain is a reusable attribute definition. Attributes bound to a domain follow it in every model; in physical models the type is mapped to the platform.</p>
+      <div className="split">
+        <div className="list-pane">
+          <div className="list">
+            {list.map((d) => (
+              <button key={d.id} className={d.id === sel ? 'list-item sel' : 'list-item'} onClick={() => setSel(d.id)}>
+                {d.name} <span className="muted">{formatType(d)}</span>
+              </button>
+            ))}
+          </div>
+          <div className="row">
+            <button onClick={add}>+ Add</button>
+            <button disabled={!current} onClick={() => { setList((l) => l.filter((d) => d.id !== sel)); setSel(null); }}>Delete</button>
+          </div>
+        </div>
+        {current ? (
+          <div className="form-pane">
+            <Field label="Name" wide><input value={current.name} maxLength={255} onChange={(e) => patch({ name: e.target.value })} /></Field>
+            <div className="row">
+              <Field label="Logical data type">
+                <select value={current.dataType} onChange={(e) => patch({ dataType: e.target.value })}>
+                  {!(current.dataType in LOGICAL_TYPES) && <option>{current.dataType}</option>}
+                  {Object.keys(LOGICAL_TYPES).map((t) => <option key={t}>{t}</option>)}
+                </select>
+              </Field>
+              <Field label="Length"><NumInput value={current.length} onChange={(v) => patch({ length: v })} /></Field>
+              <Field label="Scale"><NumInput value={current.scale} onChange={(v) => patch({ scale: v })} /></Field>
+            </div>
+            <div className="row">
+              <Check label="Allows NULL" checked={current.nullable} onChange={(v) => patch({ nullable: v })} />
+              <Field label="Default" wide><input value={current.defaultValue ?? ''} maxLength={4000} onChange={(e) => patch({ defaultValue: e.target.value || undefined })} /></Field>
+            </div>
+            <Field label="Definition" wide><textarea rows={3} value={current.definition ?? ''} onChange={(e) => patch({ definition: e.target.value || undefined })} /></Field>
+          </div>
+        ) : (
+          <div className="form-pane muted">Select or add a domain.</div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+export function NamingDialog() {
+  const naming = useStore((s) => s.doc.naming);
+  const [ns, setNs] = useState<NamingStandards>(naming);
+  const [abbr, setAbbr] = useState(naming.abbreviations.map((a) => `${a.word}=${a.abbr}`).join('\n'));
+  const [sample, setSample] = useState('Customer Order Line Number');
+  const parsed = useMemo<NamingStandards>(() => ({
+    ...ns,
+    abbreviations: abbr.split('\n').map((l) => l.split('=')).filter((p) => p.length === 2 && p[0].trim()).map(([w, a]) => ({ word: w.trim(), abbr: a.trim() })),
+  }), [ns, abbr]);
+  return (
+    <Modal title="Naming Standards" width={620} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={() => updateDoc((d) => void (d.naming = parsed), { dialog: null })}>OK</button></>}>
+      <p className="muted">Used when a physical model is generated from a logical model: logical names are split into words, abbreviated, joined and cased.</p>
+      <div className="row">
+        <Field label="Case">
+          <select value={ns.case} onChange={(e) => setNs({ ...ns, case: e.target.value as NamingStandards['case'] })}>
+            <option value="upper">UPPER</option><option value="lower">lower</option><option value="preserve">Preserve</option>
+          </select>
+        </Field>
+        <Field label="Word separator">
+          <select value={ns.separator} onChange={(e) => setNs({ ...ns, separator: e.target.value })}>
+            <option value="_">_ (underscore)</option><option value="">(none)</option>
+          </select>
+        </Field>
+        <Field label="Max length (0 = none)"><NumInput value={ns.maxLength} min={0} onChange={(v) => setNs({ ...ns, maxLength: Math.max(0, v ?? 0) })} /></Field>
+      </div>
+      <Field label="Abbreviations (one per line: Word=ABBR)" wide>
+        <textarea className="mono" rows={8} value={abbr} onChange={(e) => setAbbr(e.target.value)} spellCheck={false} />
+      </Field>
+      <div className="row">
+        <Field label="Try a logical name" wide><input value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
+        <Field label="Physical name" wide><input readOnly value={applyNaming(sample, parsed)} /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+export function SubmodelDialog({ id }: { id?: Id }) {
+  const model = useStore((s) => activeModel(s));
+  const selection = useStore((s) => s.ui.selEntities);
+  const existing = model.submodels.find((s) => s.id === id && !s.isMain);
+  const [name, setName] = useState(existing?.name ?? '');
+  const [picked, setPicked] = useState<Set<Id>>(new Set(existing ? existing.entityIds : selection));
+  const [filter, setFilter] = useState('');
+  const shown = model.entities.filter((e) => e.name.toLowerCase().includes(filter.toLowerCase()));
+  const toggle = (eid: Id, on: boolean) => setPicked((p) => { const n = new Set(p); if (on) n.add(eid); else n.delete(eid); return n; });
+  const save = () => {
+    const ids = model.entities.filter((e) => picked.has(e.id)).map((e) => e.id);
+    let subId = existing?.id;
+    updateModel((m) => {
+      if (existing) setSubmodelEntities(m, existing.id, name, ids);
+      else subId = addSubmodel(m, name || 'Submodel', ids).id;
+    }, { dialog: null });
+    if (subId) setUI({ submodelId: subId, selEntities: [], selRels: [] });
+    requestFit();
+  };
+  return (
+    <Modal
+      title={existing ? 'Edit Submodel' : 'New Submodel'}
+      width={520}
+      footer={<>{existing && <button className="danger" onClick={() => { closeDialog(); deleteSubmodel(existing.id); }}>Delete submodel</button>}<span className="grow" /><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={save} data-testid="submodel-ok">OK</button></>}
+    >
+      <p className="muted">A submodel is a diagram of part of the model, with its own layout. Objects are shared with the main model.</p>
+      <Field label="Name" wide><input data-autofocus value={name} placeholder="Submodel" maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+      <div className="row">
+        <Field label="Filter" wide><input value={filter} onChange={(e) => setFilter(e.target.value)} /></Field>
+        <button onClick={() => setPicked(new Set([...picked, ...shown.map((e) => e.id)]))}>All</button>
+        <button onClick={() => setPicked(new Set())}>None</button>
+      </div>
+      <div className="checklist">
+        {shown.map((e) => <Check key={e.id} label={e.name} checked={picked.has(e.id)} onChange={(v) => toggle(e.id, v)} />)}
+      </div>
+      <p className="muted">{picked.size} of {model.entities.length} selected</p>
+    </Modal>
+  );
+}
+
+export function FindDialog() {
+  const model = useStore((s) => activeModel(s));
+  const [q, setQ] = useState('');
+  const results = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return [];
+    const out: { entityId: Id; label: string; detail: string }[] = [];
+    for (const e of model.entities) {
+      if (e.name.toLowerCase().includes(needle)) out.push({ entityId: e.id, label: e.name, detail: e.kind === 'view' ? 'view' : model.kind === 'physical' ? 'table' : 'entity' });
+      for (const a of e.attributes) {
+        if (a.name.toLowerCase().includes(needle)) out.push({ entityId: e.id, label: `${e.name}.${a.name}`, detail: formatType(a) });
+      }
+      if (out.length > 300) break;
+    }
+    return out;
+  }, [q, model]);
+  const go = (entityId: Id) => {
+    const s = getState();
+    let sub = activeSubmodel(s);
+    if (!sub.isMain && !sub.entityIds.includes(entityId)) {
+      sub = model.submodels.find((x) => x.isMain) ?? sub;
+      setUI({ submodelId: sub.id });
+    }
+    const rect = buildScene(model, sub, s.ui.prefs).rects.get(entityId);
+    setUI({ selEntities: [entityId], selRels: [], dialog: null });
+    if (rect) centerOn({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
+  };
+  return (
+    <Modal title="Find" width={520} footer={<button onClick={closeDialog}>Close</button>}>
+      <input data-autofocus className="wide-input" placeholder="Entity, table, attribute or column name" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && results[0] && go(results[0].entityId)} data-testid="find-input" />
+      <div className="list tall">
+        {results.map((r, i) => (
+          <button key={i} className="list-item" onClick={() => go(r.entityId)}>{r.label} <span className="muted">{r.detail}</span></button>
+        ))}
+        {q.trim() && !results.length && <p className="muted pad">Nothing found.</p>}
+      </div>
+    </Modal>
+  );
+}
+
+const SHORTCUTS: [string, string][] = [
+  ['Double-click', 'Open the entity or relationship editor'],
+  ['Drag', 'Move selected entities; drag on empty space selects an area'],
+  ['Shift/Ctrl + click', 'Add to or remove from the selection'],
+  ['Space + drag, middle mouse', 'Pan'],
+  ['Ctrl + wheel', 'Zoom at the cursor (plain wheel scrolls)'],
+  ['Ctrl+0', 'Fit the diagram to the window'],
+  ['E, R, I, O, M, V', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, View'],
+  ['Shift + click with a tool', 'Keep the tool active for the next object'],
+  ['Delete', 'Delete the selection (in a submodel: remove from the submodel; Shift+Delete deletes from the model)'],
+  ['Ctrl+Z / Ctrl+Y', 'Undo / redo (200 steps)'],
+  ['Ctrl+S / Ctrl+Shift+S / Ctrl+O', 'Save / save as / open'],
+  ['Ctrl+A, Ctrl+D, Ctrl+F', 'Select all, duplicate, find'],
+  ['Arrow keys', 'Nudge the selection'],
+  ['Esc', 'Cancel the current tool or close a dialog'],
+];
+
+export function HelpDialog() {
+  return (
+    <Modal title="Help" width={720} footer={<button onClick={closeDialog}>Close</button>}>
+      <p>
+        Work top-down: design a <b>logical</b> model, <b>Model &gt; Generate Physical Model</b> for a platform, then <b>Tools &gt; Generate Database (DDL)</b>.
+        Or bottom-up: <b>Tools &gt; Reverse Engineer</b> a DDL script, then <b>Tools &gt; Compare and Merge</b> it with your model to get an ALTER script.
+      </p>
+      <table className="grid static">
+        <tbody>{SHORTCUTS.map(([k, v]) => <tr key={k}><td className="nowrap"><b>{k}</b></td><td>{v}</td></tr>)}</tbody>
+      </table>
+      <p className="muted">Everything runs locally in this window. The app makes no network requests; models are saved as .dmj (JSON) files, and unsaved work is kept in this browser's local storage for crash recovery.</p>
+    </Modal>
+  );
+}

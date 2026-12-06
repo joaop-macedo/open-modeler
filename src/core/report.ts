@@ -1,0 +1,96 @@
+import type { ModelDocument } from './types';
+import { PLATFORM_LABEL } from './types';
+import { formatType } from './datatypes';
+import { fkAttrIds } from './model';
+import { escapeHtml as h } from './util';
+
+/**
+ * Self-contained HTML data dictionary report. Every model value is HTML-escaped.
+ * `diagrams` optionally maps model id -> SVG markup produced by this application.
+ */
+export function generateReport(doc: ModelDocument, diagrams: Record<string, string> = {}): string {
+  const out: string[] = [];
+  out.push(
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">',
+    `<title>${h(doc.name)} - Data Dictionary</title>`,
+    '<style>',
+    'body{font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:#1e293b;margin:32px;max-width:1100px}',
+    'h1{font-size:24px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px;border-bottom:2px solid #334155;padding-bottom:4px}',
+    'h3{font-size:15px;margin:24px 0 6px}table{border-collapse:collapse;width:100%;margin:6px 0 12px}',
+    'th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f1f5f9}',
+    '.muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}',
+    'code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}',
+    '</style></head><body>',
+    `<h1>${h(doc.name)}</h1><p class="muted">Data dictionary report &middot; ${doc.models.length} model(s)</p>`,
+    '<nav>',
+  );
+  doc.models.forEach((m, i) => out.push(`<a href="#m${i}">${h(m.name)}</a>`));
+  out.push('</nav>');
+
+  doc.models.forEach((m, i) => {
+    const fk = fkAttrIds(m);
+    const kind = m.kind === 'physical' && m.platform ? `Physical &middot; ${h(PLATFORM_LABEL[m.platform])}` : 'Logical';
+    const tables = m.entities.filter((e) => e.kind === 'table');
+    const views = m.entities.filter((e) => e.kind === 'view');
+    out.push(`<h2 id="m${i}">${h(m.name)}</h2>`);
+    out.push(`<p class="muted">${kind} &middot; ${tables.length} ${m.kind === 'physical' ? 'tables' : 'entities'}, ${views.length} views, ${m.relationships.length} relationships</p>`);
+    if (diagrams[m.id]) out.push(`<div class="diagram">${diagrams[m.id]}</div>`);
+    for (const e of m.entities) {
+      out.push(`<h3>${h(e.schema ? `${e.schema}.${e.name}` : e.name)}${e.kind === 'view' ? ' <span class="muted">(view)</span>' : ''}</h3>`);
+      if (e.definition) out.push(`<p>${h(e.definition)}</p>`);
+      if (e.note) out.push(`<p class="muted">${h(e.note)}</p>`);
+      if (e.kind === 'view') {
+        out.push(`<pre><code>${h(e.viewSql ?? '')}</code></pre>`);
+        continue;
+      }
+      out.push('<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Definition</th></tr>');
+      for (const a of e.attributes) {
+        const key = [a.isPK ? 'PK' : '', fk.has(a.id) ? 'FK' : ''].filter(Boolean).join(', ');
+        out.push(
+          `<tr><td>${h(a.name)}</td><td><code>${h(formatType(a))}</code></td><td>${a.nullable ? 'Yes' : 'No'}</td>` +
+            `<td>${key}</td><td>${h(a.defaultValue ?? '')}</td><td>${h(a.definition ?? '')}</td></tr>`,
+        );
+      }
+      out.push('</table>');
+      if (e.indexes.length) {
+        out.push('<table><tr><th>Index</th><th>Unique</th><th>Columns</th></tr>');
+        for (const ix of e.indexes) {
+          const cols = ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name ?? '?').join(', ');
+          out.push(`<tr><td>${h(ix.name)}</td><td>${ix.unique ? 'Yes' : 'No'}</td><td>${h(cols)}</td></tr>`);
+        }
+        out.push('</table>');
+      }
+    }
+    if (m.relationships.length) {
+      out.push('<h3>Relationships</h3><table><tr><th>Name</th><th>Parent</th><th>Child</th><th>Type</th><th>Columns</th></tr>');
+      for (const r of m.relationships) {
+        const parent = m.entities.find((e) => e.id === r.parentId);
+        const child = m.entities.find((e) => e.id === r.childId);
+        const cols = r.pairs
+          .map((p) => {
+            const pa = parent?.attributes.find((a) => a.id === p.parentAttrId)?.name ?? '?';
+            const ca = child?.attributes.find((a) => a.id === p.childAttrId)?.name ?? '?';
+            return `${ca} -> ${pa}`;
+          })
+          .join(', ');
+        const type = r.type === 'non-identifying' ? `non-identifying, ${r.optional ? 'optional' : 'mandatory'}` : r.type;
+        out.push(
+          `<tr><td>${h(r.name)}</td><td>${h(parent?.name ?? '?')}</td><td>${h(child?.name ?? '?')}</td><td>${h(type)}</td><td>${h(cols)}</td></tr>`,
+        );
+      }
+      out.push('</table>');
+    }
+  });
+  if (doc.domains.length) {
+    out.push('<h2>Domains</h2><table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Default</th><th>Definition</th></tr>');
+    for (const d of doc.domains) {
+      out.push(
+        `<tr><td>${h(d.name)}</td><td><code>${h(formatType(d))}</code></td><td>${d.nullable ? 'Yes' : 'No'}</td>` +
+          `<td>${h(d.defaultValue ?? '')}</td><td>${h(d.definition ?? '')}</td></tr>`,
+      );
+    }
+    out.push('</table>');
+  }
+  out.push('</body></html>');
+  return out.join('\n');
+}

@@ -1,0 +1,387 @@
+import type { Attribute, Entity, Id, Point, Relationship } from './types';
+import { formatType } from './datatypes';
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type DisplayLevel = 'all' | 'keys' | 'pk' | 'none';
+
+export interface DisplayOptions {
+  level: DisplayLevel;
+  showTypes: boolean;
+  showNulls: boolean;
+}
+
+export const DEFAULT_DISPLAY: DisplayOptions = { level: 'all', showTypes: true, showNulls: false };
+
+export const FONT_FAMILY = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
+export const FONT_SIZE = 12;
+export const HEADER_H = 24;
+export const ROW_H = 18;
+export const PAD = 8;
+
+let ctx: CanvasRenderingContext2D | null | undefined;
+const widthCache = new Map<string, number>();
+
+/** Text width in px. Uses canvas metrics in the browser and an estimate elsewhere (tests). */
+export function textWidth(text: string, bold = false): number {
+  const key = (bold ? 'b' : 'n') + text;
+  const hit = widthCache.get(key);
+  if (hit !== undefined) return hit;
+  if (ctx === undefined) {
+    ctx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  }
+  let w: number;
+  if (ctx) {
+    ctx.font = `${bold ? 'bold ' : ''}${FONT_SIZE}px ${FONT_FAMILY}`;
+    w = ctx.measureText(text).width;
+  } else {
+    w = text.length * (bold ? 7.2 : 6.6);
+  }
+  if (widthCache.size > 50000) widthCache.clear();
+  widthCache.set(key, w);
+  return w;
+}
+
+export interface RowLayout {
+  attr: Attribute;
+  y: number;
+  fk: boolean;
+}
+
+export interface EntityLayout {
+  w: number;
+  h: number;
+  title: string;
+  rows: RowLayout[];
+  sepY: number | null;
+  typeX: number;
+  nullX: number;
+}
+
+export const attrLabel = (a: Attribute, fk: boolean): string => (fk ? `${a.name} (FK)` : a.name);
+
+export function measureEntity(e: Entity, fkIds: Set<Id>, d: DisplayOptions): EntityLayout {
+  const title = e.schema ? `${e.schema}.${e.name}` : e.name;
+  const attrs = e.attributes.filter(
+    (a) => d.level === 'all' || (d.level === 'keys' && (a.isPK || fkIds.has(a.id))) || (d.level === 'pk' && a.isPK),
+  );
+  let nameW = 0;
+  let typeW = 0;
+  for (const a of attrs) {
+    nameW = Math.max(nameW, textWidth(attrLabel(a, fkIds.has(a.id))));
+    if (d.showTypes) typeW = Math.max(typeW, textWidth(formatType(a)));
+  }
+  const nullW = d.showNulls && attrs.length ? textWidth('NOT NULL') : 0;
+  const typeX = PAD + nameW + 16;
+  const nullX = typeX + (typeW ? typeW + 14 : 0);
+  const contentW = attrs.length ? nullX + (nullW ? nullW : -14) + PAD : 0;
+  const w = Math.ceil(Math.max(textWidth(title, true) + 2 * PAD + 8, contentW, 100) / 10) * 10;
+  const rows: RowLayout[] = [];
+  let y = HEADER_H;
+  let sepY: number | null = null;
+  if (d.level !== 'none') {
+    const pk = attrs.filter((a) => a.isPK);
+    const rest = attrs.filter((a) => !a.isPK);
+    y += 2;
+    for (const a of pk) {
+      y += ROW_H;
+      rows.push({ attr: a, y: y - 5, fk: fkIds.has(a.id) });
+    }
+    y += pk.length ? 4 : 8;
+    sepY = y;
+    y += 2;
+    for (const a of rest) {
+      y += ROW_H;
+      rows.push({ attr: a, y: y - 5, fk: fkIds.has(a.id) });
+    }
+    y += rest.length ? 6 : 8;
+  }
+  return { w, h: y, title, rows, sepY, typeX, nullX };
+}
+
+export type Side = 'l' | 'r' | 't' | 'b';
+
+export interface Route {
+  relId: Id;
+  points: Point[];
+  parentSide: Side;
+  childSide: Side;
+}
+
+function pickSides(p: Rect, c: Rect): [Side, Side] {
+  const gapX = Math.max(c.x - (p.x + p.w), p.x - (c.x + c.w));
+  const gapY = Math.max(c.y - (p.y + p.h), p.y - (c.y + c.h));
+  // Prefer top/bottom connections whenever the boxes are clearly stacked: the horizontal run
+  // then travels in the gap between rows instead of through neighbouring boxes.
+  const horizontal = gapY >= 30 ? false : gapX > 0 ? true : gapY <= 0;
+  if (horizontal) return p.x + p.w / 2 <= c.x + c.w / 2 ? ['r', 'l'] : ['l', 'r'];
+  return p.y + p.h / 2 <= c.y + c.h / 2 ? ['b', 't'] : ['t', 'b'];
+}
+
+/** Orthogonal routes for every relationship whose two ends are on the diagram. */
+export function computeRoutes(rels: Relationship[], rects: Map<Id, Rect>): Map<Id, Route> {
+  interface End {
+    relId: Id;
+    end: 'p' | 'c';
+    other: number;
+  }
+  const sides = new Map<Id, [Side, Side]>();
+  const anchors = new Map<string, End[]>();
+  const push = (entityId: Id, side: Side, e: End) => {
+    const key = `${entityId}|${side}`;
+    const list = anchors.get(key);
+    if (list) list.push(e);
+    else anchors.set(key, [e]);
+  };
+  for (const r of rels) {
+    const p = rects.get(r.parentId);
+    const c = rects.get(r.childId);
+    if (!p || !c) continue;
+    const s: [Side, Side] = r.parentId === r.childId ? ['r', 't'] : pickSides(p, c);
+    sides.set(r.id, s);
+    const vertical = (side: Side) => side === 'l' || side === 'r';
+    push(r.parentId, s[0], { relId: r.id, end: 'p', other: vertical(s[0]) ? c.y + c.h / 2 : c.x + c.w / 2 });
+    push(r.childId, s[1], { relId: r.id, end: 'c', other: vertical(s[1]) ? p.y + p.h / 2 : p.x + p.w / 2 });
+  }
+  const anchorPoint = new Map<string, Point>();
+  for (const [key, list] of anchors) {
+    const [entityId, side] = key.split('|') as [Id, Side];
+    const rect = rects.get(entityId)!;
+    list.sort((a, b) => a.other - b.other || (a.relId < b.relId ? -1 : 1));
+    list.forEach((e, i) => {
+      const t = (i + 1) / (list.length + 1);
+      const pt =
+        side === 'l' ? { x: rect.x, y: rect.y + rect.h * t }
+        : side === 'r' ? { x: rect.x + rect.w, y: rect.y + rect.h * t }
+        : side === 't' ? { x: rect.x + rect.w * t, y: rect.y }
+        : { x: rect.x + rect.w * t, y: rect.y + rect.h };
+      anchorPoint.set(`${e.relId}|${e.end}`, pt);
+    });
+  }
+  const routes = new Map<Id, Route>();
+  for (const r of rels) {
+    const s = sides.get(r.id);
+    if (!s) continue;
+    const a = anchorPoint.get(`${r.id}|p`)!;
+    const b = anchorPoint.get(`${r.id}|c`)!;
+    let points: Point[];
+    if (r.parentId === r.childId) {
+      const rect = rects.get(r.parentId)!;
+      const out = rect.x + rect.w + 28;
+      const top = rect.y - 28;
+      points = [a, { x: out, y: a.y }, { x: out, y: top }, { x: b.x, y: top }, b];
+    } else if (s[0] === 'l' || s[0] === 'r') {
+      const mid = (a.x + b.x) / 2;
+      points = [a, { x: mid, y: a.y }, { x: mid, y: b.y }, b];
+    } else {
+      const mid = (a.y + b.y) / 2;
+      points = [a, { x: a.x, y: mid }, { x: b.x, y: mid }, b];
+    }
+    routes.set(r.id, { relId: r.id, points, parentSide: s[0], childSide: s[1] });
+  }
+  return routes;
+}
+
+export function boundsOf(rects: Iterable<Rect>): Rect | null {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const r of rects) {
+    x1 = Math.min(x1, r.x);
+    y1 = Math.min(y1, r.y);
+    x2 = Math.max(x2, r.x + r.w);
+    y2 = Math.max(y2, r.y + r.h);
+  }
+  return x1 === Infinity ? null : { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+export const intersects = (a: Rect, b: Rect): boolean =>
+  a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+/** Nearest position to `start` where a w x h box overlaps none of `taken` (searched in rings). */
+export function findFreeSpot(taken: Rect[], w: number, h: number, start: Point, margin = 30): Point {
+  const free = (x: number, y: number) =>
+    !taken.some((r) => intersects({ x: x - margin, y: y - margin, w: w + 2 * margin, h: h + 2 * margin }, r));
+  const snap = (v: number) => Math.round(v / 10) * 10;
+  const sx = snap(start.x);
+  const sy = snap(start.y);
+  if (free(sx, sy)) return { x: sx, y: sy };
+  const STEP = 40;
+  for (let ring = 1; ring <= 60; ring++) {
+    for (let i = -ring; i <= ring; i++) {
+      const candidates: [number, number][] = [[i, ring], [i, -ring], [ring, i], [-ring, i]];
+      for (const [cx, cy] of candidates) {
+        const x = sx + cx * STEP;
+        const y = sy + cy * STEP;
+        if (free(x, y)) return { x, y };
+      }
+    }
+  }
+  return { x: sx, y: sy };
+}
+
+export interface LayoutNode {
+  id: Id;
+  w: number;
+  h: number;
+}
+
+/**
+ * Hierarchical (layered) auto layout: parents above children, barycenter ordering to reduce
+ * crossings, unrelated entities in a grid underneath. Deterministic and iterative (no recursion).
+ */
+export function autoLayout(nodes: LayoutNode[], edges: [Id, Id][], origin: Point = { x: 40, y: 40 }): Record<Id, Point> {
+  const HGAP = 60;
+  const VGAP = 80;
+  const ids = new Set(nodes.map((n) => n.id));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const out = new Map<Id, Id[]>();
+  const inc = new Map<Id, Id[]>();
+  const indeg = new Map<Id, number>();
+  const seen = new Set<string>();
+  const connected = new Set<Id>();
+  for (const [p, c] of edges) {
+    if (p === c || !ids.has(p) || !ids.has(c) || seen.has(`${p}>${c}`) || seen.has(`${c}>${p}`)) continue;
+    seen.add(`${p}>${c}`);
+    out.set(p, [...(out.get(p) ?? []), c]);
+    inc.set(c, [...(inc.get(c) ?? []), p]);
+    indeg.set(c, (indeg.get(c) ?? 0) + 1);
+    connected.add(p);
+    connected.add(c);
+  }
+  const graph = nodes.filter((n) => connected.has(n.id));
+  const isolated = nodes.filter((n) => !connected.has(n.id));
+
+  // Layer assignment: longest path, breaking cycles at the node with the fewest open parents.
+  const layer = new Map<Id, number>();
+  const done = new Set<Id>();
+  const queue = graph.filter((n) => !indeg.get(n.id)).map((n) => n.id);
+  let qi = 0;
+  while (done.size < graph.length) {
+    if (qi >= queue.length) {
+      let best: Id | undefined;
+      for (const n of graph) {
+        if (done.has(n.id)) continue;
+        if (best === undefined || (indeg.get(n.id) ?? 0) < (indeg.get(best) ?? 0)) best = n.id;
+      }
+      indeg.set(best!, 0);
+      queue.push(best!);
+    }
+    const u = queue[qi++];
+    if (done.has(u)) continue;
+    done.add(u);
+    if (!layer.has(u)) layer.set(u, 0);
+    for (const v of out.get(u) ?? []) {
+      if (done.has(v)) continue;
+      layer.set(v, Math.max(layer.get(v) ?? 0, layer.get(u)! + 1));
+      indeg.set(v, (indeg.get(v) ?? 1) - 1);
+      if ((indeg.get(v) ?? 0) <= 0) queue.push(v);
+    }
+  }
+  const layers: Id[][] = [];
+  for (const n of graph) {
+    const l = layer.get(n.id) ?? 0;
+    (layers[l] ??= []).push(n.id);
+  }
+  for (let i = 0; i < layers.length; i++) layers[i] ??= [];
+
+  // Barycenter ordering, a few sweeps down and up.
+  const index = new Map<Id, number>();
+  const reindex = () => layers.forEach((row) => row.forEach((id, i) => index.set(id, i)));
+  reindex();
+  const bary = (id: Id, neighbours: Map<Id, Id[]>): number => {
+    const ns = neighbours.get(id) ?? [];
+    if (!ns.length) return index.get(id)!;
+    return ns.reduce((sum, n) => sum + index.get(n)!, 0) / ns.length;
+  };
+  for (let sweep = 0; sweep < 4; sweep++) {
+    for (let i = 1; i < layers.length; i++) {
+      const keyed = layers[i].map((id) => ({ id, k: bary(id, inc) }));
+      keyed.sort((a, b) => a.k - b.k);
+      layers[i] = keyed.map((x) => x.id);
+      reindex();
+    }
+    for (let i = layers.length - 2; i >= 0; i--) {
+      const keyed = layers[i].map((id) => ({ id, k: bary(id, out) }));
+      keyed.sort((a, b) => a.k - b.k);
+      layers[i] = keyed.map((x) => x.id);
+      reindex();
+    }
+  }
+
+  // Finish with a downward sweep so childless entities end up next to their siblings.
+  for (let i = 1; i < layers.length; i++) {
+    const keyed = layers[i].map((id) => ({ id, k: bary(id, inc) }));
+    keyed.sort((a, b) => a.k - b.k);
+    layers[i] = keyed.map((x) => x.id);
+    reindex();
+  }
+
+  // Coordinates. Very wide layers wrap onto extra rows.
+  const area = nodes.reduce((s, n) => s + (n.w + HGAP) * (n.h + VGAP), 0);
+  const maxRowW = Math.max(1400, Math.sqrt(area) * 1.8);
+  const rows: Id[][] = [];
+  for (const row of layers) {
+    let cur: Id[] = [];
+    let w = 0;
+    for (const id of row) {
+      const nw = byId.get(id)!.w + HGAP;
+      if (cur.length && w + nw > maxRowW) {
+        rows.push(cur);
+        cur = [];
+        w = 0;
+      }
+      cur.push(id);
+      w += nw;
+    }
+    if (cur.length) rows.push(cur);
+  }
+  const rowW = (row: Id[]) => row.reduce((s, id) => s + byId.get(id)!.w, 0) + HGAP * Math.max(0, row.length - 1);
+  const widest = rows.reduce((m, r) => Math.max(m, rowW(r)), 0);
+  const pos: Record<Id, Point> = {};
+  const snap = (v: number) => Math.round(v / 10) * 10;
+  let y = origin.y;
+  for (const row of rows) {
+    let x = origin.x + (widest - rowW(row)) / 2;
+    let h = 0;
+    for (const id of row) {
+      const n = byId.get(id)!;
+      pos[id] = { x: snap(x), y: snap(y) };
+      x += n.w + HGAP;
+      h = Math.max(h, n.h);
+    }
+    y += h + VGAP;
+  }
+  if (isolated.length) {
+    const cols = Math.max(1, Math.ceil(Math.sqrt(isolated.length * 1.6)));
+    const cellW = isolated.reduce((m, n) => Math.max(m, n.w), 0) + HGAP;
+    let rowH = 0;
+    isolated.forEach((n, i) => {
+      const col = i % cols;
+      if (col === 0 && i > 0) {
+        y += rowH + 40;
+        rowH = 0;
+      }
+      pos[n.id] = { x: snap(origin.x + col * cellW), y: snap(y) };
+      rowH = Math.max(rowH, n.h);
+    });
+  }
+  return pos;
+}
+
+/** Convenience: lay out a set of entities using their measured sizes. */
+export function layoutEntities(
+  entities: Entity[], rels: Relationship[], fkIds: Set<Id>, display: DisplayOptions = DEFAULT_DISPLAY,
+): Record<Id, Point> {
+  const nodes = entities.map((e) => {
+    const l = measureEntity(e, fkIds, display);
+    return { id: e.id, w: l.w, h: l.h };
+  });
+  return autoLayout(nodes, rels.map((r) => [r.parentId, r.childId] as [Id, Id]));
+}

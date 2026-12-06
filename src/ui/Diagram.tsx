@@ -1,0 +1,329 @@
+import { memo, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { DataModel, Entity, Id, Notation, Point, Relationship, Submodel } from '../core/types';
+import { formatType } from '../core/datatypes';
+import {
+  attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD,
+  type DisplayOptions, type EntityLayout, type Rect, type Route, type Side,
+} from '../core/layout';
+import { dependentEntityIds, fkAttrIds, mainSubmodel, submodelEntities } from '../core/model';
+
+const INK = '#334155';
+const SELECT = '#2563eb';
+
+// Layout cache: an entity object is immutable, so its layout only depends on display options
+// and on which of its attributes are foreign keys.
+const layoutCache = new WeakMap<Entity, { key: string; layout: EntityLayout }>();
+
+export function layoutFor(e: Entity, fkIds: Set<Id>, d: DisplayOptions): EntityLayout {
+  let key = `${d.level}|${d.showTypes ? 1 : 0}|${d.showNulls ? 1 : 0}|`;
+  for (const a of e.attributes) key += fkIds.has(a.id) ? '1' : '0';
+  const hit = layoutCache.get(e);
+  if (hit && hit.key === key) return hit.layout;
+  const layout = measureEntity(e, fkIds, d);
+  layoutCache.set(e, { key, layout });
+  return layout;
+}
+
+interface BoxProps {
+  e: Entity;
+  x: number;
+  y: number;
+  l: EntityLayout;
+  selected: boolean;
+  armed: boolean;
+  rounded: boolean;
+  showTypes: boolean;
+  showNulls: boolean;
+  /** Low level of detail: zoomed out so far that text is unreadable; draw the box only. */
+  lod: boolean;
+}
+
+export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, rounded, showTypes, showNulls, lod }: BoxProps) {
+  const view = e.kind === 'view';
+  const head = e.color ?? (view ? '#e7defa' : '#dbe7f6');
+  const stroke = selected ? SELECT : armed ? '#d97706' : INK;
+  const rx = rounded ? 10 : 2;
+  if (lod) {
+    return (
+      <g data-eid={e.id} transform={`translate(${x},${y})`}>
+        <rect width={l.w} height={l.h} fill="#ffffff" stroke={stroke} strokeWidth={selected || armed ? 6 : 3} />
+        <rect width={l.w} height={Math.min(HEADER_H, l.h)} fill={head} stroke={stroke} strokeWidth={selected || armed ? 6 : 3} />
+      </g>
+    );
+  }
+  return (
+    <g data-eid={e.id} transform={`translate(${x},${y})`}>
+      <rect width={l.w} height={l.h} rx={rx} fill="#ffffff" stroke={stroke} strokeWidth={selected || armed ? 2 : 1} strokeDasharray={view ? '6 3' : undefined} />
+      <path d={`M1,${HEADER_H} V${rx} Q1,1 ${rx},1 H${l.w - rx} Q${l.w - 1},1 ${l.w - 1},${rx} V${HEADER_H} Z`} fill={head} />
+      {l.h > HEADER_H && <line x1={0.5} y1={HEADER_H} x2={l.w - 0.5} y2={HEADER_H} stroke={INK} strokeWidth={1} />}
+      <text x={l.w / 2} y={16.5} textAnchor="middle" fontWeight="bold" fill="#0f172a">
+        {l.title}
+      </text>
+      {view && l.rows.length === 0 && l.sepY !== null && (
+        <text x={PAD} y={HEADER_H + 14} fill="#7c6aa6" fontStyle="italic">view</text>
+      )}
+      {l.sepY !== null && !view && <line x1={0.5} y1={l.sepY} x2={l.w - 0.5} y2={l.sepY} stroke={INK} strokeWidth={0.75} />}
+      {l.rows.map((r) => (
+        <g key={r.attr.id}>
+          <text x={PAD} y={r.y} fill={r.fk ? '#1d4ed8' : '#0f172a'} fontWeight={r.attr.isPK ? 600 : undefined}>
+            {attrLabel(r.attr, r.fk)}
+          </text>
+          {showTypes && <text x={l.typeX} y={r.y} fill="#64748b">{formatType(r.attr)}</text>}
+          {showNulls && <text x={l.nullX} y={r.y} fill="#94a3b8">{r.attr.nullable ? 'NULL' : 'NOT NULL'}</text>}
+        </g>
+      ))}
+    </g>
+  );
+});
+
+const DIR: Record<Side, Point> = { l: { x: -1, y: 0 }, r: { x: 1, y: 0 }, t: { x: 0, y: -1 }, b: { x: 0, y: 1 } };
+
+type Mark = 'one' | 'zero-one' | 'many-zero' | 'many-one' | 'many' | 'dot' | 'diamond' | 'none';
+
+function endMark(p: Point, side: Side, mark: Mark, color: string, key: string, label?: string): ReactNode {
+  const d = DIR[side];
+  const n = { x: -d.y, y: d.x };
+  const at = (k: number, o = 0) => ({ x: p.x + d.x * k + n.x * o, y: p.y + d.y * k + n.y * o });
+  const line = (a: Point, b: Point, i: number) => <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={1.25} />;
+  const bar = (k: number, i: number) => line(at(k, -5), at(k, 5), i);
+  const circle = (k: number, i: number, fill = '#ffffff', r = 4) => {
+    const c = at(k);
+    return <circle key={i} cx={c.x} cy={c.y} r={r} fill={fill} stroke={color} strokeWidth={1.25} />;
+  };
+  const crow = [line(at(12), at(0, -6), 10), line(at(12), at(0, 6), 11)];
+  const parts: ReactNode[] = [];
+  if (mark === 'one') parts.push(bar(6, 0), bar(10, 1));
+  else if (mark === 'zero-one') parts.push(bar(6, 0), circle(13, 1));
+  else if (mark === 'many-zero') parts.push(...crow, circle(17, 1));
+  else if (mark === 'many-one') parts.push(...crow, bar(16, 1));
+  else if (mark === 'many') parts.push(...crow);
+  else if (mark === 'dot') parts.push(circle(4, 0, color));
+  else if (mark === 'diamond') {
+    const pts = [at(0), at(6, -4), at(12), at(6, 4)].map((q) => `${q.x},${q.y}`).join(' ');
+    parts.push(<polygon key={0} points={pts} fill="#ffffff" stroke={color} strokeWidth={1.25} />);
+  }
+  if (label) {
+    const q = at(15, 11);
+    parts.push(<text key="t" x={q.x} y={q.y + 4} textAnchor="middle" fontSize={11} fill={color}>{label}</text>);
+  }
+  return <g key={key}>{parts}</g>;
+}
+
+function marksFor(r: Relationship, notation: Notation): { parent: Mark; child: Mark; label?: string } {
+  if (notation === 'idef1x') {
+    if (r.type === 'many-to-many') return { parent: 'dot', child: 'dot' };
+    const label = r.cardinality === 'one-or-more' ? 'P' : r.cardinality === 'zero-or-one' ? 'Z' : r.cardinality === 'exactly-one' ? '1' : undefined;
+    return { parent: r.optional ? 'diamond' : 'none', child: 'dot', label };
+  }
+  if (r.type === 'many-to-many') return { parent: 'many', child: 'many' };
+  const child: Mark =
+    r.cardinality === 'zero-or-more' ? 'many-zero' : r.cardinality === 'one-or-more' ? 'many-one' : r.cardinality === 'zero-or-one' ? 'zero-one' : 'one';
+  return { parent: r.optional ? 'zero-one' : 'one', child };
+}
+
+interface RelProps {
+  r: Relationship;
+  route: Route;
+  notation: Notation;
+  selected: boolean;
+  lod: boolean;
+  /** Paint only the parts of the line inside this rectangle (see clippedPath). */
+  window?: Rect;
+  /** Draw without dashes (used while panning a view that shows very many lines). */
+  plain?: boolean;
+}
+
+/**
+ * Path data for an orthogonal route, limited to a window. Dashing a line that runs for tens of
+ * thousands of pixels off-screen is slow, so on screen only the nearby part of each segment is
+ * emitted.
+ */
+function clippedPath(pts: Point[], w: Rect): string {
+  const x2 = w.x + w.w;
+  const y2 = w.y + w.h;
+  let d = '';
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    if (a.y === b.y) {
+      if (a.y < w.y || a.y > y2) continue;
+      const lo = Math.max(Math.min(a.x, b.x), w.x);
+      const hi = Math.min(Math.max(a.x, b.x), x2);
+      if (lo <= hi) d += a.x <= b.x ? `M${lo},${a.y}L${hi},${a.y}` : `M${hi},${a.y}L${lo},${a.y}`;
+    } else {
+      if (a.x < w.x || a.x > x2) continue;
+      const lo = Math.max(Math.min(a.y, b.y), w.y);
+      const hi = Math.min(Math.max(a.y, b.y), y2);
+      if (lo <= hi) d += a.y <= b.y ? `M${a.x},${lo}L${a.x},${hi}` : `M${a.x},${hi}L${a.x},${lo}`;
+    }
+  }
+  return d;
+}
+
+export const RelLine = memo(function RelLine({ r, route, notation, selected, lod, window, plain }: RelProps) {
+  const pts = route.points;
+  const d = window && !lod ? clippedPath(pts, window) : pts.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' ');
+  const color = selected ? SELECT : INK;
+  if (lod) {
+    // Zoomed far out: one solid stroke. Dashes and end marks are sub-pixel and expensive to paint.
+    return (
+      <g data-rid={r.id}>
+        <path d={d} fill="none" stroke={color} strokeWidth={selected ? 8 : 4} />
+      </g>
+    );
+  }
+  const m = marksFor(r, notation);
+  const a = pts[Math.floor((pts.length - 1) / 2)];
+  const b = pts[Math.floor((pts.length - 1) / 2) + 1];
+  return (
+    <g data-rid={r.id}>
+      {!plain && <path d={d} fill="none" stroke="transparent" strokeWidth={12} />}
+      <path d={d} fill="none" stroke={color} strokeWidth={selected ? 2 : 1.25} strokeDasharray={r.type === 'non-identifying' && !plain ? '7 4' : undefined} />
+      {endMark(pts[0], route.parentSide, m.parent, color, 'p')}
+      {endMark(pts[pts.length - 1], route.childSide, m.child, color, 'c', m.label)}
+      {r.verbPhrase && (
+        <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 5} textAnchor="middle" fontSize={11} fill="#475569" stroke="#ffffff" strokeWidth={3} paintOrder="stroke">
+          {r.verbPhrase}
+        </text>
+      )}
+    </g>
+  );
+}, sameRel);
+
+function sameRel(a: RelProps, b: RelProps): boolean {
+  if (a.r !== b.r || a.notation !== b.notation || a.selected !== b.selected || a.lod !== b.lod || a.window !== b.window || a.plain !== b.plain) return false;
+  const p = a.route.points;
+  const q = b.route.points;
+  if (p.length !== q.length || a.route.parentSide !== b.route.parentSide || a.route.childSide !== b.route.childSide) return false;
+  for (let i = 0; i < p.length; i++) if (p[i].x !== q[i].x || p[i].y !== q[i].y) return false;
+  return true;
+}
+
+export interface Scene {
+  entities: Entity[];
+  rels: Relationship[];
+  layouts: Map<Id, EntityLayout>;
+  rects: Map<Id, Rect>;
+  routes: Map<Id, Route>;
+  dependents: Set<Id>;
+}
+
+/** Everything needed to draw one submodel. `offset` moves the listed entities (live drag). */
+export function buildScene(
+  model: DataModel, sub: Submodel, display: DisplayOptions, offset?: { ids: Set<Id>; dx: number; dy: number },
+): Scene {
+  const fkIds = fkAttrIds(model);
+  const entities = submodelEntities(model, sub);
+  const main = mainSubmodel(model);
+  const layouts = new Map<Id, EntityLayout>();
+  const rects = new Map<Id, Rect>();
+  for (const e of entities) {
+    const l = layoutFor(e, fkIds, display);
+    const p = sub.positions[e.id] ?? main.positions[e.id] ?? { x: 0, y: 0 };
+    const moved = offset?.ids.has(e.id);
+    layouts.set(e.id, l);
+    rects.set(e.id, { x: p.x + (moved ? offset!.dx : 0), y: p.y + (moved ? offset!.dy : 0), w: l.w, h: l.h });
+  }
+  const rels = model.relationships.filter((r) => rects.has(r.parentId) && rects.has(r.childId));
+  return { entities, rels, layouts, rects, routes: computeRoutes(rels, rects), dependents: dependentEntityIds(model) };
+}
+
+interface ContentProps {
+  scene: Scene;
+  notation: Notation;
+  display: DisplayOptions;
+  selEntities?: Set<Id>;
+  selRels?: Set<Id>;
+  armedId?: Id | null;
+  /** Only objects intersecting this world rectangle are drawn. */
+  clip?: Rect;
+  /** Low level of detail (far zoomed out). */
+  lod?: boolean;
+  /** The view is being panned or zoomed right now. */
+  moving?: boolean;
+}
+
+/** Above this many visible lines, dashes are dropped while the view is moving. */
+const PLAIN_WHILE_MOVING = 120;
+
+function routeVisible(route: Route, clip: Rect): boolean {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const p of route.points) {
+    if (p.x < x1) x1 = p.x;
+    if (p.x > x2) x2 = p.x;
+    if (p.y < y1) y1 = p.y;
+    if (p.y > y2) y2 = p.y;
+  }
+  return x1 <= clip.x + clip.w && x2 >= clip.x && y1 <= clip.y + clip.h && y2 >= clip.y;
+}
+
+// The line window is the visible area rounded out to a coarse grid, so that it (and therefore
+// every memoized line) only changes once per ~1000 px of panning, not on every frame.
+let lastWindow: Rect | undefined;
+function lineWindow(clip: Rect): Rect {
+  const Q = 500;
+  const x = Math.floor(clip.x / Q) * Q - Q;
+  const y = Math.floor(clip.y / Q) * Q - Q;
+  const w = Math.ceil((clip.x + clip.w) / Q) * Q + Q - x;
+  const h = Math.ceil((clip.y + clip.h) / Q) * Q + Q - y;
+  if (!lastWindow || lastWindow.x !== x || lastWindow.y !== y || lastWindow.w !== w || lastWindow.h !== h) lastWindow = { x, y, w, h };
+  return lastWindow;
+}
+
+export function DiagramContent({ scene, notation, display, selEntities, selRels, armedId, clip, lod = false, moving = false }: ContentProps) {
+  const window = clip && !lod ? lineWindow(clip) : undefined;
+  const visible: Relationship[] = [];
+  for (const r of scene.rels) {
+    const route = scene.routes.get(r.id);
+    if (route && (!clip || routeVisible(route, clip))) visible.push(r);
+  }
+  const plain = moving && visible.length > PLAIN_WHILE_MOVING;
+  return (
+    <g fontFamily={FONT_FAMILY} fontSize={FONT_SIZE}>
+      {visible.map((r) => (
+        <RelLine key={r.id} r={r} route={scene.routes.get(r.id)!} notation={notation} selected={!!selRels?.has(r.id)} lod={lod} window={window} plain={plain} />
+      ))}
+      {scene.entities.map((e) => {
+        const rect = scene.rects.get(e.id)!;
+        if (clip && !intersects(rect, clip)) return null;
+        return (
+          <EntityBox
+            key={e.id}
+            e={e}
+            x={rect.x}
+            y={rect.y}
+            l={scene.layouts.get(e.id)!}
+            selected={!!selEntities?.has(e.id)}
+            armed={armedId === e.id}
+            rounded={notation === 'idef1x' && scene.dependents.has(e.id)}
+            showTypes={display.showTypes}
+            showNulls={display.showNulls}
+            lod={lod}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
+/** Standalone SVG markup of a submodel (for export and reports). */
+export function diagramSvg(model: DataModel, sub: Submodel, display: DisplayOptions): { svg: string; width: number; height: number } {
+  const scene = buildScene(model, sub, display);
+  const all: Rect[] = [...scene.rects.values()];
+  for (const route of scene.routes.values()) for (const p of route.points) all.push({ x: p.x, y: p.y, w: 0, h: 0 });
+  const b = boundsOf(all) ?? { x: 0, y: 0, w: 200, h: 100 };
+  const m = 30;
+  const width = Math.ceil(b.w + 2 * m);
+  const height = Math.ceil(b.h + 2 * m);
+  const svg = renderToStaticMarkup(
+    <svg xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`${b.x - m} ${b.y - m} ${width} ${height}`}>
+      <rect x={b.x - m} y={b.y - m} width={width} height={height} fill="#ffffff" />
+      <DiagramContent scene={scene} notation={model.notation} display={display} />
+    </svg>,
+  );
+  return { svg, width, height };
+}

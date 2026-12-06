@@ -1,0 +1,156 @@
+import { MAX_FILE_BYTES } from '../core/io';
+
+// File access without a server: the File System Access API where the browser offers it
+// (so Ctrl+S overwrites the opened file), otherwise a classic download / file input.
+
+interface FileType {
+  description: string;
+  mime: string;
+  extensions: string[];
+}
+
+export const MODEL_FILE: FileType = { description: 'Modeler data model', mime: 'application/json', extensions: ['.dmj', '.json'] };
+export const SQL_FILE: FileType = { description: 'SQL script', mime: 'text/plain', extensions: ['.sql', '.ddl', '.txt'] };
+export const HTML_FILE: FileType = { description: 'HTML document', mime: 'text/html', extensions: ['.html'] };
+export const SVG_FILE: FileType = { description: 'SVG image', mime: 'image/svg+xml', extensions: ['.svg'] };
+export const PNG_FILE: FileType = { description: 'PNG image', mime: 'image/png', extensions: ['.png'] };
+
+type Handle = { name: string; createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>; getFile(): Promise<File> };
+type PickerWindow = Window & {
+  showSaveFilePicker?: (opts: unknown) => Promise<Handle>;
+  showOpenFilePicker?: (opts: unknown) => Promise<Handle[]>;
+};
+
+/** Handle of the model file currently open, when the browser gave us one. */
+let modelHandle: Handle | null = null;
+export const forgetModelHandle = (): void => {
+  modelHandle = null;
+};
+
+const isAbort = (err: unknown): boolean => err instanceof DOMException && err.name === 'AbortError';
+const pickerTypes = (type: FileType) => [{ description: type.description, accept: { [type.mime]: type.extensions } }];
+
+function download(name: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/**
+ * Saves a file. Returns the saved file name, or null when the user cancelled.
+ * `reuseModelHandle` overwrites the open model file in place when possible.
+ */
+export async function saveFile(
+  suggestedName: string, data: string | Blob, type: FileType, opts: { reuseModelHandle?: boolean; rememberHandle?: boolean } = {},
+): Promise<string | null> {
+  const blob = typeof data === 'string' ? new Blob([data], { type: type.mime }) : data;
+  const w = window as PickerWindow;
+  try {
+    if (opts.reuseModelHandle && modelHandle) {
+      const writable = await modelHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return modelHandle.name;
+    }
+    if (w.showSaveFilePicker) {
+      const handle = await w.showSaveFilePicker({ suggestedName, types: pickerTypes(type) });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      if (opts.rememberHandle) modelHandle = handle;
+      return handle.name;
+    }
+  } catch (err) {
+    if (isAbort(err)) return null;
+    // Picker blocked (e.g. sandboxed frame) or write failed: fall back to a download.
+  }
+  download(suggestedName, blob);
+  return suggestedName;
+}
+
+/** Opens a text file. Returns null when the user cancelled. */
+export async function openTextFile(type: FileType, rememberHandle = false): Promise<{ name: string; text: string } | null> {
+  const w = window as PickerWindow;
+  const read = async (file: File) => {
+    if (file.size > MAX_FILE_BYTES) throw new Error('File is too large.');
+    return { name: file.name, text: await file.text() };
+  };
+  if (w.showOpenFilePicker) {
+    try {
+      const [handle] = await w.showOpenFilePicker({ types: pickerTypes(type), multiple: false });
+      const result = await read(await handle.getFile());
+      if (rememberHandle) modelHandle = handle;
+      return result;
+    } catch (err) {
+      if (isAbort(err)) return null;
+      if (err instanceof Error && err.message === 'File is too large.') throw err;
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = type.extensions.join(',');
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) resolve(null);
+      else read(file).then(resolve, reject);
+    };
+    input.oncancel = () => resolve(null);
+    if (rememberHandle) modelHandle = null;
+    input.click();
+  });
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+}
+
+/** Rasterizes SVG markup to a PNG blob. */
+export function svgToPng(svg: string, width: number, height: number, scale = 2): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const maxSide = 12000;
+    const s = Math.min(scale, maxSide / Math.max(width, height, 1));
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * s));
+      canvas.height = Math.max(1, Math.round(height * s));
+      const ctx = canvas.getContext('2d');
+      URL.revokeObjectURL(url);
+      if (!ctx) return reject(new Error('Canvas is not available.'));
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed.'))), 'image/png');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('The diagram could not be rendered.'));
+    };
+    img.src = url;
+  });
+}

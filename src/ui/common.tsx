@@ -1,0 +1,124 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { setUI } from '../state/store';
+
+export const closeDialog = (): void => setUI({ dialog: null });
+
+interface ModalProps {
+  title: string;
+  width?: number;
+  onClose?: () => void;
+  footer?: ReactNode;
+  children: ReactNode;
+}
+
+/** Modal dialog: focus moves inside on open, Tab stays inside, Escape closes. */
+export function Modal({ title, width = 720, onClose = closeDialog, footer, children }: ModalProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const el = ref.current!;
+    const focusables = () =>
+      [...el.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]')].filter(
+        (x) => !x.hasAttribute('disabled') && x.tabIndex >= 0,
+      );
+    // Deferred: a dialog opened by a mouse press would otherwise lose focus again to the
+    // browser's own handling of that press.
+    const timer = setTimeout(() => {
+      if (el.contains(document.activeElement)) return;
+      const first = el.querySelector<HTMLElement>('[data-autofocus]') ?? focusables()[0];
+      first?.focus();
+    }, 0);
+    // Window-level, so the keys work even when focus is not inside the dialog.
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (ev.key !== 'Tab') return;
+      const items = focusables();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!el.contains(active)) {
+        ev.preventDefault();
+        first.focus();
+      } else if (ev.shiftKey && active === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, []);
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" ref={ref} role="dialog" aria-modal="true" aria-label={title} style={{ width }}>
+        <div className="modal-title">
+          <span>{title}</span>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-footer">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <label className={wide ? 'field wide' : 'field'}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: [T, string][]; value: T; onChange: (t: T) => void }) {
+  return (
+    <div className="tabs" role="tablist">
+      {tabs.map(([id, label]) => (
+        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'tab active' : 'tab'} onClick={() => onChange(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Check({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+/** Number input that maps the empty string to undefined. */
+export function NumInput(props: { value: number | undefined; onChange: (v: number | undefined) => void; disabled?: boolean; min?: number; title?: string; className?: string }) {
+  return (
+    <input
+      type="number"
+      className={props.className}
+      title={props.title}
+      min={props.min}
+      disabled={props.disabled}
+      value={props.value ?? ''}
+      onChange={(e) => {
+        const v = e.target.value.trim();
+        const n = Number(v);
+        props.onChange(v === '' || !Number.isFinite(n) ? undefined : Math.trunc(n));
+      }}
+    />
+  );
+}

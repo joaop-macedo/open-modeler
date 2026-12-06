@@ -1,0 +1,319 @@
+import { useMemo, useState } from 'react';
+import { produce } from 'immer';
+import type { Attribute, Entity, Id, Relationship } from '../core/types';
+import { convertType, parseType, typeNames } from '../core/datatypes';
+import { tableDDL } from '../core/ddl';
+import { newAttribute, replaceEntity } from '../core/model';
+import { uid, uniqueName } from '../core/util';
+import { activeModel, updateModel, useStore } from '../state/store';
+import { Check, closeDialog, Field, Modal, NumInput, Tabs } from './common';
+
+const COLORS = ['', '#dbe7f6', '#d9f2e3', '#fdecc8', '#fbdada', '#e7defa', '#d5f0f5', '#e5e7eb'];
+
+type Tab = 'attrs' | 'keys' | 'general' | 'ddl';
+
+export function EntityEditor({ id }: { id: Id }) {
+  const model = useStore((s) => activeModel(s));
+  const domains = useStore((s) => s.doc.domains);
+  const original = model.entities.find((e) => e.id === id);
+  const [draft, setDraft] = useState<Entity | undefined>(original);
+  const [tab, setTab] = useState<Tab>(original?.kind === 'view' ? 'general' : 'attrs');
+  const [sel, setSel] = useState<Id | null>(original?.attributes[0]?.id ?? null);
+  const [error, setError] = useState('');
+  const physical = model.kind === 'physical';
+  const words = physical ? { many: 'Columns', one: 'column' } : { many: 'Attributes', one: 'attribute' };
+
+  // Foreign key attributes are driven by their relationship: type and nullability are locked.
+  const fkOf = useMemo(() => {
+    const map = new Map<Id, Relationship>();
+    for (const r of model.relationships) if (r.childId === id) for (const p of r.pairs) map.set(p.childAttrId, r);
+    return map;
+  }, [model.relationships, id]);
+
+  if (!draft || !original) return null;
+  const view = draft.kind === 'view';
+  const edit = (fn: (d: Entity) => void) => {
+    setError('');
+    setDraft((d) => d && produce(d, (x) => void fn(x)));
+  };
+  const editAttr = (attrId: Id, fn: (a: Attribute) => void) =>
+    edit((d) => {
+      const a = d.attributes.find((x) => x.id === attrId);
+      if (a) fn(a);
+    });
+
+  const addAttr = () => {
+    const a = newAttribute(draft, model);
+    edit((d) => void d.attributes.push(a));
+    setSel(a.id);
+  };
+  const move = (dir: -1 | 1) =>
+    edit((d) => {
+      const i = d.attributes.findIndex((a) => a.id === sel);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= d.attributes.length) return;
+      [d.attributes[i], d.attributes[j]] = [d.attributes[j], d.attributes[i]];
+    });
+  const removeAttr = () => {
+    if (!sel || fkOf.has(sel)) return;
+    const i = draft.attributes.findIndex((a) => a.id === sel);
+    edit((d) => {
+      d.attributes = d.attributes.filter((a) => a.id !== sel);
+      for (const ix of d.indexes) ix.attributeIds = ix.attributeIds.filter((x) => x !== sel);
+      d.indexes = d.indexes.filter((ix) => ix.attributeIds.length > 0);
+    });
+    setSel(draft.attributes[i + 1]?.id ?? draft.attributes[i - 1]?.id ?? null);
+  };
+
+  const save = () => {
+    const name = draft.name.trim();
+    if (!name) return setError('Name is required.');
+    const seen = new Set<string>();
+    for (const a of draft.attributes) {
+      const n = a.name.trim().toLowerCase();
+      if (!n) return setError(`Every ${words.one} needs a name.`);
+      if (seen.has(n)) return setError(`Duplicate ${words.one} name "${a.name}".`);
+      seen.add(n);
+      if (!a.dataType.trim()) return setError(`"${a.name}" needs a data type.`);
+    }
+    const clean: Entity = {
+      ...draft,
+      name,
+      attributes: draft.attributes.map((a) => ({ ...a, name: a.name.trim(), dataType: a.dataType.trim().toUpperCase() })),
+    };
+    updateModel((m) => replaceEntity(m, clean));
+    closeDialog();
+  };
+
+  const selected = draft.attributes.find((a) => a.id === sel);
+  const types = typeNames(model.platform);
+  const tabs: [Tab, string][] = view
+    ? [['general', 'General']]
+    : [['attrs', words.many], ['keys', 'Keys & Indexes'], ['general', 'General']];
+  if (physical) tabs.push(['ddl', 'DDL']);
+
+  return (
+    <Modal
+      title={`${view ? 'View' : physical ? 'Table' : 'Entity'} Editor`}
+      width={940}
+      footer={
+        <>
+          <span className="error">{error}</span>
+          <button onClick={closeDialog}>Cancel</button>
+          <button className="primary" onClick={save} data-testid="entity-ok">OK</button>
+        </>
+      }
+    >
+      <div className="row">
+        <Field label="Name" wide>
+          <input data-autofocus value={draft.name} onChange={(e) => edit((d) => void (d.name = e.target.value))} maxLength={255} data-testid="entity-name" />
+        </Field>
+        {physical && (
+          <Field label="Schema">
+            <input value={draft.schema ?? ''} onChange={(e) => edit((d) => void (d.schema = e.target.value.trim() || undefined))} maxLength={255} />
+          </Field>
+        )}
+      </div>
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+
+      {tab === 'attrs' && (
+        <>
+          <div className="grid-toolbar">
+            <button onClick={addAttr} data-testid="attr-add">+ Add {words.one}</button>
+            <button onClick={removeAttr} disabled={!sel || fkOf.has(sel)} title={sel && fkOf.has(sel) ? 'Foreign keys are removed by deleting the relationship' : ''}>Delete</button>
+            <button onClick={() => move(-1)} disabled={!sel}>↑</button>
+            <button onClick={() => move(1)} disabled={!sel}>↓</button>
+            <span className="muted">Type "varchar(50)" in Data type to set length in one go.</span>
+          </div>
+          <div className="grid-wrap">
+            <table className="grid">
+              <thead>
+                <tr>
+                  <th title="Primary key">PK</th>
+                  <th>Name</th>
+                  <th>Data type</th>
+                  <th title="Length / precision">Len</th>
+                  <th>Scale</th>
+                  <th title="Allows NULL">Null</th>
+                  {physical && <th title="Identity / auto increment">Ident</th>}
+                  <th>Default</th>
+                  <th>Domain</th>
+                </tr>
+              </thead>
+              <tbody>
+                {draft.attributes.map((a) => {
+                  const rel = fkOf.get(a.id);
+                  const locked = !!rel;
+                  const bound = !!a.domainId;
+                  return (
+                    <tr key={a.id} className={a.id === sel ? 'sel' : ''} onFocus={() => setSel(a.id)} onClick={() => setSel(a.id)}>
+                      <td className="c">
+                        <input
+                          type="checkbox" checked={a.isPK} disabled={rel?.type === 'identifying'}
+                          onChange={(e) => editAttr(a.id, (x) => {
+                            x.isPK = e.target.checked;
+                            if (x.isPK) x.nullable = false;
+                          })}
+                        />
+                      </td>
+                      <td>
+                        <div className="name-cell">
+                          <input value={a.name} maxLength={255} onChange={(e) => editAttr(a.id, (x) => void (x.name = e.target.value))} />
+                          {rel && <span className="tag" title={`Foreign key of relationship ${rel.name}`}>FK</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <input
+                          list="type-names" value={a.dataType} disabled={locked || bound} maxLength={128}
+                          onChange={(e) => editAttr(a.id, (x) => void (x.dataType = e.target.value))}
+                          onBlur={(e) => {
+                            if (!e.target.value.includes('(')) return;
+                            const t = parseType(e.target.value);
+                            editAttr(a.id, (x) => {
+                              x.dataType = t.dataType;
+                              x.length = t.length;
+                              x.scale = t.scale;
+                            });
+                          }}
+                        />
+                      </td>
+                      <td><NumInput className="num" value={a.length} disabled={locked || bound} min={-1} title="-1 = MAX" onChange={(v) => editAttr(a.id, (x) => void (x.length = v))} /></td>
+                      <td><NumInput className="num" value={a.scale} disabled={locked || bound} onChange={(v) => editAttr(a.id, (x) => void (x.scale = v))} /></td>
+                      <td className="c">
+                        <input type="checkbox" checked={a.nullable} disabled={locked || a.isPK} onChange={(e) => editAttr(a.id, (x) => void (x.nullable = e.target.checked))} />
+                      </td>
+                      {physical && (
+                        <td className="c">
+                          <input type="checkbox" checked={!!a.identity} disabled={locked} onChange={(e) => editAttr(a.id, (x) => void (x.identity = e.target.checked || undefined))} />
+                        </td>
+                      )}
+                      <td><input value={a.defaultValue ?? ''} maxLength={4000} onChange={(e) => editAttr(a.id, (x) => void (x.defaultValue = e.target.value || undefined))} /></td>
+                      <td>
+                        <select
+                          value={a.domainId ?? ''} disabled={locked}
+                          onChange={(e) => editAttr(a.id, (x) => {
+                            const d = domains.find((dm) => dm.id === e.target.value);
+                            x.domainId = d?.id;
+                            if (!d) return;
+                            const t = convertType(d, undefined, model.platform);
+                            x.dataType = t.dataType;
+                            x.length = t.length;
+                            x.scale = t.scale;
+                            if (!x.isPK) x.nullable = d.nullable;
+                            x.defaultValue = d.defaultValue;
+                          })}
+                        >
+                          <option value="">—</option>
+                          {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!draft.attributes.length && (
+                  <tr><td colSpan={physical ? 9 : 8} className="muted pad">No {words.many.toLowerCase()} yet. Click "+ Add {words.one}".</td></tr>
+                )}
+              </tbody>
+            </table>
+            <datalist id="type-names">{types.map((t) => <option key={t} value={t} />)}</datalist>
+          </div>
+          <Field label={selected ? `Definition of ${selected.name || words.one}` : 'Definition'} wide>
+            <textarea
+              rows={2} disabled={!selected} value={selected?.definition ?? ''} maxLength={100000}
+              onChange={(e) => selected && editAttr(selected.id, (x) => void (x.definition = e.target.value || undefined))}
+            />
+          </Field>
+        </>
+      )}
+
+      {tab === 'keys' && (
+        <>
+          <div className="row">
+            <Field label="Primary key">
+              <input readOnly value={draft.attributes.filter((a) => a.isPK).map((a) => a.name).join(', ') || '(none)'} />
+            </Field>
+            {physical && (
+              <Field label="PK constraint name">
+                <input value={draft.pkName ?? ''} placeholder={`PK_${draft.name}`} maxLength={255} onChange={(e) => edit((d) => void (d.pkName = e.target.value.trim() || undefined))} />
+              </Field>
+            )}
+          </div>
+          <div className="grid-toolbar">
+            <button
+              disabled={!draft.attributes.length}
+              onClick={() => edit((d) => void d.indexes.push({
+                id: uid(),
+                name: uniqueName(physical ? `IX_${d.name}` : `AK ${d.name}`, d.indexes.map((x) => x.name), '_'),
+                unique: !physical,
+                attributeIds: [d.attributes[0].id],
+              }))}
+            >
+              + Add {physical ? 'index' : 'alternate key'}
+            </button>
+          </div>
+          {draft.indexes.map((ix) => (
+            <div className="index-card" key={ix.id}>
+              <div className="row">
+                <Field label="Name" wide>
+                  <input value={ix.name} maxLength={255} onChange={(e) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.name = e.target.value))} />
+                </Field>
+                <Check label="Unique" checked={ix.unique} onChange={(v) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.unique = v))} />
+                <button onClick={() => edit((d) => void (d.indexes = d.indexes.filter((x) => x.id !== ix.id)))}>Delete</button>
+              </div>
+              <div className="chips">
+                {draft.attributes.map((a) => {
+                  const pos = ix.attributeIds.indexOf(a.id);
+                  return (
+                    <button
+                      key={a.id} className={pos >= 0 ? 'chip on' : 'chip'}
+                      onClick={() => edit((d) => {
+                        const target = d.indexes.find((x) => x.id === ix.id)!;
+                        if (pos >= 0) {
+                          if (target.attributeIds.length > 1) target.attributeIds.splice(pos, 1);
+                        } else target.attributeIds.push(a.id);
+                      })}
+                    >
+                      {pos >= 0 ? `${pos + 1}. ` : ''}{a.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {!draft.indexes.length && <p className="muted">No {physical ? 'indexes' : 'alternate keys'} defined.</p>}
+        </>
+      )}
+
+      {tab === 'general' && (
+        <>
+          {view && (
+            <Field label="View SQL (SELECT statement)" wide>
+              <textarea rows={8} className="mono" value={draft.viewSql ?? ''} maxLength={1000000} onChange={(e) => edit((d) => void (d.viewSql = e.target.value))} />
+            </Field>
+          )}
+          <Field label="Definition" wide>
+            <textarea rows={4} value={draft.definition ?? ''} maxLength={100000} onChange={(e) => edit((d) => void (d.definition = e.target.value || undefined))} />
+          </Field>
+          <Field label="Notes" wide>
+            <textarea rows={3} value={draft.note ?? ''} maxLength={100000} onChange={(e) => edit((d) => void (d.note = e.target.value || undefined))} />
+          </Field>
+          <div className="field">
+            <span>Header color</span>
+            <div className="swatches">
+              {COLORS.map((c) => (
+                <button
+                  key={c || 'default'} title={c || 'Default'} aria-label={c || 'Default color'}
+                  className={(draft.color ?? '') === c ? 'swatch on' : 'swatch'}
+                  style={{ background: c || '#ffffff' }}
+                  onClick={() => edit((d) => void (d.color = c || undefined))}
+                />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {tab === 'ddl' && model.platform && <pre className="code" data-testid="entity-ddl">{tableDDL(model.platform, draft)}</pre>}
+    </Modal>
+  );
+}
