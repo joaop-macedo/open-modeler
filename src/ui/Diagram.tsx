@@ -1,10 +1,10 @@
 import { memo, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DataModel, Entity, Id, Notation, Point, Relationship, Submodel, SubtypeCluster } from '../core/types';
+import type { Annotation, DataModel, Entity, Id, Notation, Point, Relationship, Submodel, SubtypeCluster } from '../core/types';
 import { ENTITY_ROLES } from '../core/types';
 import { formatType } from '../core/datatypes';
 import {
-  attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD,
+  attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD, wrapText,
   type DisplayOptions, type EntityLayout, type Rect, type Route, type Side,
 } from '../core/layout';
 import { dependentEntityIds, fkAttrIds, mainSubmodel, submodelEntities } from '../core/model';
@@ -365,11 +365,36 @@ export interface Scene {
   rects: Map<Id, Rect>;
   routes: Map<Id, Route>;
   dependents: Set<Id>;
+  notes: Annotation[];
+}
+
+const NOTE_FILL = '#fef9c3';
+const NOTE_LINE = 15;
+
+/** A free text note on the diagram. */
+export const NoteBox = memo(function NoteBox({ note, selected }: { note: Annotation; selected: boolean }) {
+  const lines = wrapText(note.text, note.w - 16, Math.max(1, Math.floor((note.h - 10) / NOTE_LINE)));
+  return (
+    <g data-nid={note.id}>
+      <rect x={note.x} y={note.y} width={note.w} height={note.h} rx={3} fill={note.color ?? NOTE_FILL} stroke={selected ? SELECT : '#94a3b8'} strokeWidth={selected ? 2 : 1} />
+      <path d={`M${note.x + note.w - 12},${note.y} L${note.x + note.w},${note.y + 12}`} stroke="#94a3b8" strokeWidth={1} fill="none" />
+      <text x={note.x + 8} y={note.y + 6} fontSize={12} fill="#1e293b">
+        {lines.map((line, i) => <tspan key={i} x={note.x + 8} dy={NOTE_LINE}>{line || ' '}</tspan>)}
+      </text>
+      {selected && <rect data-nresize={note.id} x={note.x + note.w - 9} y={note.y + note.h - 9} width={10} height={10} fill="#ffffff" stroke={SELECT} strokeWidth={1.5} style={{ cursor: 'nwse-resize' }} />}
+    </g>
+  );
+});
+
+/** Live, uncommitted edits shown while a gesture is in progress. */
+export interface LiveEdit {
+  note?: { id: Id; dx: number; dy: number; dw: number; dh: number };
+  bend?: { id: Id; value: number };
 }
 
 /** Everything needed to draw one submodel. `offset` moves the listed entities (live drag). */
 export function buildScene(
-  model: DataModel, sub: Submodel, display: DisplayOptions, offset?: { ids: Set<Id>; dx: number; dy: number },
+  model: DataModel, sub: Submodel, display: DisplayOptions, offset?: { ids: Set<Id>; dx: number; dy: number }, live?: LiveEdit,
 ): Scene {
   const fkIds = fkAttrIds(model);
   if (model.notation === 'barker') display = { ...display, attrMarks: true };
@@ -386,9 +411,15 @@ export function buildScene(
   }
   // Subtype links are drawn by their cluster, not as individual relationship lines.
   const rels = model.relationships.filter((r) => !r.clusterId && rects.has(r.parentId) && rects.has(r.childId));
+  const bends = live?.bend ? { ...(sub.bends ?? {}), [live.bend.id]: live.bend.value } : sub.bends;
+  const notes = (sub.notes ?? []).map((n) =>
+    live?.note?.id === n.id
+      ? { ...n, x: n.x + live.note.dx, y: n.y + live.note.dy, w: Math.max(60, n.w + live.note.dw), h: Math.max(30, n.h + live.note.dh) }
+      : n,
+  );
   return {
-    entities, rels, layouts, rects, routes: computeRoutes(rels, rects), dependents: dependentEntityIds(model),
-    clusters: clusterShapes(model, rects),
+    entities, rels, layouts, rects, routes: computeRoutes(rels, rects, bends), dependents: dependentEntityIds(model),
+    clusters: clusterShapes(model, rects), notes,
   };
 }
 
@@ -398,6 +429,7 @@ interface ContentProps {
   display: DisplayOptions;
   selEntities?: Set<Id>;
   selRels?: Set<Id>;
+  selNote?: Id | null;
   armedId?: Id | null;
   /** Only objects intersecting this world rectangle are drawn. */
   clip?: Rect;
@@ -438,7 +470,7 @@ function lineWindow(clip: Rect): Rect {
   return lastWindow;
 }
 
-export function DiagramContent({ scene, notation, display, selEntities, selRels, armedId, clip, lod = false, moving = false, tagColors }: ContentProps) {
+export function DiagramContent({ scene, notation, display, selEntities, selRels, selNote, armedId, clip, lod = false, moving = false, tagColors }: ContentProps) {
   const window = clip && !lod ? lineWindow(clip) : undefined;
   const visible: Relationship[] = [];
   for (const r of scene.rels) {
@@ -448,6 +480,7 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
   const plain = moving && visible.length > PLAIN_WHILE_MOVING;
   return (
     <g fontFamily={FONT_FAMILY} fontSize={FONT_SIZE}>
+      {!lod && scene.notes.map((n) => (clip && !intersects(n, clip) ? null : <NoteBox key={n.id} note={n} selected={selNote === n.id} />))}
       {visible.map((r) => (
         <RelLine key={r.id} r={r} route={scene.routes.get(r.id)!} notation={notation} selected={!!selRels?.has(r.id)} lod={lod} window={window} plain={plain} />
       ))}
@@ -482,7 +515,7 @@ export function diagramSvg(
   model: DataModel, sub: Submodel, display: DisplayOptions, tagColors?: Map<string, string>,
 ): { svg: string; width: number; height: number } {
   const scene = buildScene(model, sub, display);
-  const all: Rect[] = [...scene.rects.values()];
+  const all: Rect[] = [...scene.rects.values(), ...scene.notes];
   for (const route of scene.routes.values()) for (const p of route.points) all.push({ x: p.x, y: p.y, w: 0, h: 0 });
   const b = boundsOf(all) ?? { x: 0, y: 0, w: 200, h: 100 };
   const m = 30;

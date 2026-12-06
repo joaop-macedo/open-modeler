@@ -21,7 +21,7 @@ export interface ZipEntry {
   data: Uint8Array | string;
 }
 
-export function zip(entries: ZipEntry[]): Uint8Array {
+export function zip(entries: ZipEntry[]): Uint8Array<ArrayBuffer> {
   const enc = new TextEncoder();
   const files = entries.map((e) => {
     const name = enc.encode(e.name);
@@ -30,7 +30,7 @@ export function zip(entries: ZipEntry[]): Uint8Array {
   });
   let size = 22;
   for (const f of files) size += 30 + f.name.length + f.data.length + 46 + f.name.length;
-  const out = new Uint8Array(size);
+  const out = new Uint8Array(new ArrayBuffer(size));
   const view = new DataView(out.buffer);
   let p = 0;
   const u16 = (v: number) => {

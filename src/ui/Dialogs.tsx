@@ -12,6 +12,7 @@ import {
   updateRelationship,
 } from '../core/model';
 import { applyNaming } from '../core/naming';
+import { applyDomainChecks } from '../core/patterns';
 import { deriveModel } from '../core/physical';
 import { detectPlatform, importSql, type ImportResult } from '../core/sqlimport';
 import { uid, uniqueName } from '../core/util';
@@ -21,7 +22,7 @@ import {
   useStore,
 } from '../state/store';
 import { deleteModel, deleteSubmodel } from './actions';
-import { Check, closeDialog, Field, Modal, NumInput } from './common';
+import { Check, closeDialog, Field, LinesField, Modal, NumInput } from './common';
 import { buildScene } from './Diagram';
 import { copyText, openTextFile, saveFile, SQL_FILE } from './files';
 
@@ -354,7 +355,7 @@ export function ImportDialog() {
         onPaste={(e) => setPlatform(detectPlatform(e.clipboardData.getData('text')))}
       />
       <Check label="If the script declares no foreign keys, infer relationships from column names" checked={infer} onChange={setInfer} />
-      <p className="muted">The script is parsed locally in this window. To reverse engineer a live database, export its schema as a DDL script first.</p>
+      <p className="muted">The script is parsed locally in this window. Oracle "/" blocks and MySQL DELIMITER blocks are read as stored programs. To reverse engineer a live database, export its schema as a DDL script first, or for PostgreSQL use the command line (modeler db-import). JSON Schema, OpenAPI, Avro, Protobuf and dbt files: Tools &gt; Import Schema File.</p>
     </Modal>
   );
 }
@@ -443,8 +444,9 @@ export function CompareDialog() {
 export function ValidateDialog() {
   const model = useStore((s) => activeModel(s));
   const rules = useStore((s) => s.doc.rules);
+  const naming = useStore((s) => s.doc.naming);
   const [showInfo, setShowInfo] = useState(false);
-  const issues = useMemo(() => validateModel(model, rules), [model, rules]);
+  const issues = useMemo(() => validateModel(model, rules, naming), [model, rules, naming]);
   const setRule = (rule: string, level: Severity | 'off' | '') =>
     updateDoc((d) => {
       const next = { ...(d.rules ?? {}) };
@@ -519,6 +521,8 @@ export function DomainsDialog() {
     updateDoc((d) => {
       d.domains = list.map((x) => ({ ...x, name: x.name.trim() || 'Domain', dataType: x.dataType.trim().toUpperCase() || 'VARCHAR' }));
       applyDomains(d);
+      // Reference values reach existing physical models too, not only newly generated ones.
+      for (const m of d.models) if (!m.baselineOf) applyDomainChecks(m, d.domains);
     }, { dialog: null });
   };
   return (
@@ -556,6 +560,9 @@ export function DomainsDialog() {
               <Field label="Default" wide><input value={current.defaultValue ?? ''} maxLength={4000} onChange={(e) => patch({ defaultValue: e.target.value || undefined })} /></Field>
             </div>
             <Field label="Definition" wide><textarea rows={3} value={current.definition ?? ''} onChange={(e) => patch({ definition: e.target.value || undefined })} /></Field>
+            <Field label="Reference values (one per line). Physical models get a CHECK ... IN (...) on every bound column." wide>
+              <LinesField key={current.id} value={current.values} rows={4} placeholder={'e.g.\nNEW\nPAID\nSHIPPED'} testId="domain-values" onChange={(values) => patch({ values })} />
+            </Field>
           </div>
         ) : (
           <div className="form-pane muted">Select or add a domain.</div>
@@ -570,10 +577,15 @@ export function NamingDialog() {
   const [ns, setNs] = useState<NamingStandards>(naming);
   const [abbr, setAbbr] = useState(naming.abbreviations.map((a) => `${a.word}=${a.abbr}`).join('\n'));
   const [sample, setSample] = useState('Customer Order Line Number');
+  const [classWords, setClassWords] = useState((naming.classWords ?? []).join(', '));
   const parsed = useMemo<NamingStandards>(() => ({
     ...ns,
     abbreviations: abbr.split('\n').map((l) => l.split('=')).filter((p) => p.length === 2 && p[0].trim()).map(([w, a]) => ({ word: w.trim(), abbr: a.trim() })),
-  }), [ns, abbr]);
+    classWords: (() => {
+      const words = [...new Set(classWords.split(/[\s,;]+/).filter((w) => /^[\p{L}\p{N}]{1,40}$/u.test(w)))];
+      return words.length ? words : undefined;
+    })(),
+  }), [ns, abbr, classWords]);
   return (
     <Modal title="Naming Standards" width={620} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={() => updateDoc((d) => void (d.naming = parsed), { dialog: null })}>OK</button></>}>
       <p className="muted">Used when a physical model is generated from a logical model: logical names are split into words, abbreviated, joined and cased.</p>
@@ -596,6 +608,9 @@ export function NamingDialog() {
         <Field label="Foreign key name" wide><input className="mono" value={ns.fkTemplate ?? ''} maxLength={100} placeholder="FK_{child}_{parent}" data-testid="fk-template" onChange={(e) => setNs({ ...ns, fkTemplate: e.target.value.replace(/[^A-Za-z0-9_{}]/g, '') || undefined })} /></Field>
         <Field label="Index name" wide><input className="mono" value={ns.ixTemplate ?? ''} maxLength={100} placeholder="IX_{table}_{columns}" onChange={(e) => setNs({ ...ns, ixTemplate: e.target.value.replace(/[^A-Za-z0-9_{}]/g, '') || undefined })} /></Field>
       </div>
+      <Field label="Class words: every logical attribute name must end with one of them (empty = rule off)" wide>
+        <input value={classWords} placeholder="e.g. ID, Code, Name, Date, Amount, Number, Flag" data-testid="class-words" onChange={(e) => setClassWords(e.target.value)} />
+      </Field>
       <Field label="Abbreviations (one per line: Word=ABBR)" wide>
         <textarea className="mono" rows={8} value={abbr} onChange={(e) => setAbbr(e.target.value)} spellCheck={false} />
       </Field>
@@ -721,8 +736,9 @@ const SHORTCUTS: [string, string][] = [
   ['Space + drag, middle mouse', 'Pan'],
   ['Ctrl + wheel', 'Zoom at the cursor (plain wheel scrolls)'],
   ['Ctrl+0', 'Fit the diagram to the window'],
-  ['E, R, I, O, M, S, V', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, Subtype, View'],
-  ['F4, F7', 'Lineage and impact of the selected entity; validate the model'],
+  ['E, R, I, O, M, S, V, N', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, Subtype, View, Note'],
+  ['Drag a relationship line', 'Move its middle segment (Layout > Reset Line Routing undoes all)'],
+  ['F4, F6, F7', 'Lineage and impact of the selected entity; lineage diagram; validate the model'],
   ['Shift + click with a tool', 'Keep the tool active for the next object'],
   ['Delete', 'Delete the selection (in a submodel: remove from the submodel; Shift+Delete deletes from the model)'],
   ['Ctrl+Z / Ctrl+Y', 'Undo / redo (200 steps)'],

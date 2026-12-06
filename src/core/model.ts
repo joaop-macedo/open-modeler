@@ -390,6 +390,7 @@ export function deleteRelationship(model: DataModel, relId: Id): void {
   const pairs = r.pairs.map((p) => ({ ...p }));
   const childId = r.childId;
   model.relationships.splice(i, 1);
+  for (const s of model.submodels) if (s.bends) delete s.bends[relId];
   const child = findEntity(model, childId);
   if (child) {
     for (const p of pairs) {

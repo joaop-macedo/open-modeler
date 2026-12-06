@@ -1929,6 +1929,7 @@ function deleteRelationship(model, relId) {
 	const pairs = r.pairs.map((p) => ({ ...p }));
 	const childId = r.childId;
 	model.relationships.splice(i, 1);
+	for (const s of model.submodels) if (s.bends) delete s.bends[relId];
 	const child = findEntity(model, childId);
 	if (child) {
 		for (const p of pairs) if (p.migrated && pairUsers(model, childId, p.childAttrId).length === 0) removeAttr(child, p.childAttrId);
@@ -6071,7 +6072,7 @@ function zip(entries) {
 	});
 	let size = 22;
 	for (const f of files) size += 30 + f.name.length + f.data.length + 46 + f.name.length;
-	const out = new Uint8Array(size);
+	const out = new Uint8Array(new ArrayBuffer(size));
 	const view = new DataView(out.buffer);
 	let p = 0;
 	const u16 = (v) => {

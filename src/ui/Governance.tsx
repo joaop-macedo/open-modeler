@@ -158,7 +158,10 @@ export function MappingsDialog() {
   };
   const save = (thenExport = false) => {
     updateDoc((d) => {
-      d.mappings = [...d.mappings.filter((m) => m.targetModelId !== target.id), ...rows.map((m) => ({ ...m, expression: m.expression?.trim() || undefined, notes: m.notes?.trim() || undefined }))];
+      d.mappings = [...d.mappings.filter((m) => m.targetModelId !== target.id), ...rows.map((m) => ({
+        ...m, expression: m.expression?.trim() || undefined, notes: m.notes?.trim() || undefined,
+        join: m.join?.trim() || undefined, filter: m.filter?.trim() || undefined, assertion: m.assertion?.trim() || undefined,
+      }))];
     }, { dialog: null });
     if (thenExport) void exportMappingsCsv();
   };
@@ -168,13 +171,13 @@ export function MappingsDialog() {
   return (
     <Modal
       title={`Source-to-Target Mappings into ${target.name}`}
-      width={1180}
+      width={1320}
       footer={<><button onClick={() => save(true)}>OK and export CSV…</button><span className="grow" /><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={() => save()} data-testid="map-ok">OK</button></>}
     >
-      <p className="muted">Each row documents where a column of <b>{target.name}</b> gets its data and how it is transformed. Rows feed Lineage and Impact, the report and the mapping specification export.</p>
+      <p className="muted">Each row documents where a column of <b>{target.name}</b> gets its data, how it is joined and filtered, how it is transformed, and what must hold afterwards. Rows feed Lineage and Impact, the report and the mapping specification export.</p>
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Target entity</th><th>Target attribute</th><th>Source model</th><th>Source entity</th><th>Source attribute</th><th>Transformation</th><th>Notes</th><th /></tr></thead>
+          <thead><tr><th>Target entity</th><th>Target attribute</th><th>Source model</th><th>Source entity</th><th>Source attribute</th><th>Transformation</th><th>Join</th><th>Filter</th><th>Assertion</th><th>Notes</th><th /></tr></thead>
           <tbody>
             {rows.map((m) => (
               <tr key={m.id}>
@@ -212,11 +215,14 @@ export function MappingsDialog() {
                   </select>
                 </td>
                 <td><input className="mono" value={m.expression ?? ''} maxLength={8000} placeholder="e.g. UPPER(TRIM(src))" data-testid="map-expr" onChange={(e) => patch(m.id, { expression: e.target.value })} /></td>
+                <td><input className="mono" value={m.join ?? ''} maxLength={8000} placeholder="a.id = b.id" data-testid="map-join" onChange={(e) => patch(m.id, { join: e.target.value })} /></td>
+                <td><input className="mono" value={m.filter ?? ''} maxLength={8000} placeholder="status = 'A'" data-testid="map-filter" onChange={(e) => patch(m.id, { filter: e.target.value })} /></td>
+                <td><input className="mono" value={m.assertion ?? ''} maxLength={8000} placeholder="row count = source" data-testid="map-assert" onChange={(e) => patch(m.id, { assertion: e.target.value })} /></td>
                 <td><input value={m.notes ?? ''} maxLength={8000} onChange={(e) => patch(m.id, { notes: e.target.value })} /></td>
                 <td className="c"><button onClick={() => setRows((r) => r.filter((x) => x.id !== m.id))} aria-label="Delete mapping">×</button></td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={8} className="muted pad">No mappings yet.</td></tr>}
+            {!rows.length && <tr><td colSpan={11} className="muted pad">No mappings yet.</td></tr>}
           </tbody>
         </table>
       </div>

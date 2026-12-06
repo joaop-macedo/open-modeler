@@ -6,10 +6,13 @@ import {
   type Dialog, type Tool,
 } from '../state/store';
 import {
-  alignSelection, autoLayoutDiagram, deleteSelection, duplicateSelection, exportDbt, exportDictionaryCsv,
-  exportJsonSchema, exportMappingsCsv, exportPng, exportReport, exportSvg, inferModelRelationships, newDocument,
-  nudgeSelection, openDocument, openSample, saveBaseline, saveDocument, selectAll,
+  alignSelection, applyPattern, autoLayoutDiagram, deleteSelection, duplicateSelection, exportAvro, exportCrudCsv, exportDbt,
+  exportDictionaryCsv, exportDocx, exportJsonSchema, exportMappingsCsv, exportMongo, exportPng, exportReport, exportSvg,
+  inferModelRelationships, newDocument, nudgeSelection, openDocument, openSample, resetRouting, saveBaseline, saveDocument,
+  selectAll,
 } from './actions';
+import { CrudDialog, LineageDialog } from './Analysis';
+import { NoteEditor, SchemaImportDialog } from './Interchange';
 import { Canvas, fitToWindow } from './Canvas';
 import {
   CompareDialog, DdlDialog, DeriveDialog, DomainsDialog, FindDialog, HelpDialog, ImportDialog, ModelDialog,
@@ -53,8 +56,11 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Export Diagram as SVG…', run: () => void exportSvg() },
       { label: 'Export Diagram as PNG…', run: () => void exportPng() },
       { label: 'Data Dictionary Report (HTML)…', run: () => void exportReport() },
+      { label: 'Data Dictionary (Word)…', run: () => void exportDocx() },
       { label: 'Data Dictionary (CSV for Excel)…', run: () => void exportDictionaryCsv() },
       { label: 'JSON Schema…', run: () => void exportJsonSchema() },
+      { label: 'Avro Schemas…', run: () => void exportAvro() },
+      { label: 'MongoDB Validators…', run: () => void exportMongo() },
       { label: 'dbt schema.yml…', run: () => void exportDbt() },
     ]],
     ['Edit', [
@@ -76,6 +82,10 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Save Baseline', run: saveBaseline },
       { label: 'Infer Relationships from Names', run: inferModelRelationships },
       sep,
+      { label: 'Add SCD Type 1 Columns to Selection', run: () => applyPattern('scd1'), disabled: !selEntityCount },
+      { label: 'Add SCD Type 2 Columns to Selection', run: () => applyPattern('scd2'), disabled: !selEntityCount },
+      { label: 'Add Audit Columns to Selection', run: () => applyPattern('audit'), disabled: !selEntityCount },
+      sep,
       { label: 'New Submodel…', run: open({ type: 'submodel' }) },
       sep,
       { label: 'Domains…', run: open({ type: 'domains' }) },
@@ -84,6 +94,7 @@ function useMenus(): [string, MenuItem[]][] {
     ['Tools', [
       { label: 'Generate Database (DDL)…', run: open({ type: 'ddl' }) },
       { label: 'Reverse Engineer from SQL…', run: open({ type: 'import' }) },
+      { label: 'Import Schema File (JSON Schema, OpenAPI, Avro, Protobuf, dbt)…', run: open({ type: 'schemaImport' }) },
       { label: 'Compare and Merge…', run: open({ type: 'compare' }) },
       sep,
       { label: 'Naming Standards…', run: open({ type: 'naming' }) },
@@ -94,12 +105,18 @@ function useMenus(): [string, MenuItem[]][] {
       sep,
       { label: 'Source-to-Target Mappings…', run: open({ type: 'mappings' }) },
       { label: 'Lineage and Impact…', shortcut: 'F4', run: () => oneEntity && setUI({ dialog: { type: 'impact', id: oneEntity } }), disabled: !oneEntity },
+      { label: 'Lineage Diagram…', shortcut: 'F6', run: () => setUI({ dialog: { type: 'lineage', id: oneEntity ?? undefined } }) },
       { label: 'Export Mapping Specification (CSV)…', run: () => void exportMappingsCsv() },
+      sep,
+      { label: 'CRUD Matrix…', run: open({ type: 'crud' }) },
+      { label: 'Export CRUD Matrix (CSV)…', run: () => void exportCrudCsv() },
     ]],
     ['Layout', [
       { label: 'Auto Layout', run: () => autoLayoutDiagram() },
       { label: 'Circular Layout', run: () => autoLayoutDiagram('circular') },
       { label: 'Grid Layout', run: () => autoLayoutDiagram('grid') },
+      { label: 'Force-Directed Layout', run: () => autoLayoutDiagram('force') },
+      { label: 'Reset Line Routing', run: resetRouting },
       sep,
       { label: 'Align Left', run: () => alignSelection('left'), disabled: selEntityCount < 2 },
       { label: 'Align Top', run: () => alignSelection('top'), disabled: selEntityCount < 2 },
@@ -186,6 +203,7 @@ const TOOLS: { tool: Tool; label: string; title: string; logicalOnly?: boolean }
   { tool: 'rel-optional', label: 'Optional', title: 'Non-identifying, optional relationship (O)' },
   { tool: 'rel-m2m', label: 'Many-to-many', title: 'Many-to-many relationship, conceptual and logical models (M)', logicalOnly: true },
   { tool: 'subtype', label: 'Subtype', title: 'Supertype/subtype: click the supertype, then a subtype (S)', logicalOnly: true },
+  { tool: 'note', label: 'Note', title: 'Add a text note to the diagram (N)' },
 ];
 
 function ToolBar() {
@@ -287,10 +305,14 @@ function DialogHost() {
     case 'impact': return <ImpactDialog key={dialog.id} id={dialog.id} />;
     case 'cluster': return <ClusterEditor key={dialog.id} id={dialog.id} />;
     case 'objects': return <SchemaObjectsDialog />;
+    case 'note': return <NoteEditor key={dialog.id} id={dialog.id} />;
+    case 'lineage': return <LineageDialog key={dialog.id ?? 'all'} id={dialog.id} />;
+    case 'crud': return <CrudDialog />;
+    case 'schemaImport': return <SchemaImportDialog />;
   }
 }
 
-const TOOL_KEYS: Record<string, Tool> = { e: 'entity', v: 'view', r: 'rel-identifying', i: 'rel-mandatory', o: 'rel-optional', m: 'rel-m2m', s: 'subtype' };
+const TOOL_KEYS: Record<string, Tool> = { e: 'entity', v: 'view', r: 'rel-identifying', i: 'rel-mandatory', o: 'rel-optional', m: 'rel-m2m', s: 'subtype', n: 'note' };
 
 function useShortcuts(): void {
   useEffect(() => {
@@ -321,16 +343,21 @@ function useShortcuts(): void {
         ev.preventDefault();
         deleteSelection(ev.shiftKey);
       } else if (ev.key === 'Escape') {
-        setUI({ tool: 'select', relFrom: null, selEntities: [], selRels: [] });
+        setUI({ tool: 'select', relFrom: null, selEntities: [], selRels: [], selNote: null });
       } else if (ev.key === 'F1') {
         ev.preventDefault();
         setUI({ dialog: { type: 'help' } });
       } else if (ev.key === 'F4' && s.ui.selEntities.length === 1) {
         ev.preventDefault();
         setUI({ dialog: { type: 'impact', id: s.ui.selEntities[0] } });
+      } else if (ev.key === 'F6') {
+        ev.preventDefault();
+        setUI({ dialog: { type: 'lineage', id: s.ui.selEntities.length === 1 ? s.ui.selEntities[0] : undefined } });
       } else if (ev.key === 'F7') {
         ev.preventDefault();
         setUI({ dialog: { type: 'validate' } });
+      } else if (ev.key === 'Enter' && s.ui.selNote) {
+        setUI({ dialog: { type: 'note', id: s.ui.selNote } });
       } else if (ev.key === 'Enter' && s.ui.selEntities.length === 1) {
         setUI({ dialog: { type: 'entity', id: s.ui.selEntities[0] } });
       } else if (ev.key === '+' || ev.key === '=') zoomAt(1.25);

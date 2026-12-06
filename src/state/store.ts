@@ -5,7 +5,7 @@ import { parseDocument, serializeDocument } from '../core/io';
 import { DEFAULT_DISPLAY, type DisplayOptions } from '../core/layout';
 import { createDocument, mainSubmodel } from '../core/model';
 
-export type Tool = 'select' | 'pan' | 'entity' | 'view' | 'rel-identifying' | 'rel-mandatory' | 'rel-optional' | 'rel-m2m' | 'subtype';
+export type Tool = 'select' | 'pan' | 'entity' | 'view' | 'rel-identifying' | 'rel-mandatory' | 'rel-optional' | 'rel-m2m' | 'subtype' | 'note';
 
 export type Dialog =
   | { type: 'entity'; id: Id }
@@ -27,7 +27,11 @@ export type Dialog =
   | { type: 'mappings' }
   | { type: 'impact'; id: Id }
   | { type: 'cluster'; id: Id }
-  | { type: 'objects' };
+  | { type: 'objects' }
+  | { type: 'note'; id: Id }
+  | { type: 'lineage'; id?: Id }
+  | { type: 'crud' }
+  | { type: 'schemaImport' };
 
 export interface Prefs extends DisplayOptions {
   grid: boolean;
@@ -40,6 +44,8 @@ export interface UIState {
   submodelId: Id;
   selEntities: Id[];
   selRels: Id[];
+  /** Selected diagram note, if any. */
+  selNote: Id | null;
   tool: Tool;
   relFrom: Id | null;
   view: { x: number; y: number; zoom: number };
@@ -88,6 +94,7 @@ function freshUI(doc: ModelDocument, fileName: string, prefs: Prefs): UIState {
     submodelId: mainSubmodel(model).id,
     selEntities: [],
     selRels: [],
+    selNote: null,
     tool: 'select',
     relFrom: null,
     view: { x: 0, y: 0, zoom: 1 },
@@ -154,17 +161,20 @@ function reconcile(doc: ModelDocument, ui: UIState): UIState {
   const selEntities = ui.selEntities.every((id) => entityIds.has(id)) ? ui.selEntities : ui.selEntities.filter((id) => entityIds.has(id));
   const selRels = ui.selRels.every((id) => relIds.has(id)) ? ui.selRels : ui.selRels.filter((id) => relIds.has(id));
   const relFrom = ui.relFrom && entityIds.has(ui.relFrom) ? ui.relFrom : null;
+  const selNote = ui.selNote && sub.notes?.some((n) => n.id === ui.selNote) ? ui.selNote : null;
   let dialog = ui.dialog;
+  if (dialog?.type === 'note' && !sub.notes?.some((n) => n.id === (dialog as { id: Id }).id)) dialog = null;
+  if (dialog?.type === 'lineage' && dialog.id && !entityIds.has(dialog.id)) dialog = { type: 'lineage' };
   if ((dialog?.type === 'entity' || dialog?.type === 'impact') && !entityIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'relationship' && !relIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'cluster' && !model.clusters?.some((c) => c.id === (dialog as { id: Id }).id)) dialog = null;
   if (
     model.id === ui.modelId && sub.id === ui.submodelId && selEntities === ui.selEntities &&
-    selRels === ui.selRels && relFrom === ui.relFrom && dialog === ui.dialog
+    selRels === ui.selRels && relFrom === ui.relFrom && dialog === ui.dialog && selNote === ui.selNote
   ) {
     return ui;
   }
-  return { ...ui, modelId: model.id, submodelId: sub.id, selEntities, selRels, relFrom, dialog };
+  return { ...ui, modelId: model.id, submodelId: sub.id, selEntities, selRels, selNote, relFrom, dialog };
 }
 
 /** Applies an undoable change to the document. */
@@ -259,6 +269,7 @@ export function selectModel(modelId: Id, submodelId?: Id): void {
     submodelId: submodelId ?? mainSubmodel(model).id,
     selEntities: [],
     selRels: [],
+    selNote: null,
     relFrom: null,
     tool: 'select',
   });

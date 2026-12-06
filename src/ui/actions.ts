@@ -8,14 +8,18 @@ import {
   submodelEntities,
 } from '../core/model';
 import { generateReport } from '../core/report';
+import { generateDocx } from '../core/docx';
+import { avroSchema, mongoValidators } from '../core/interop';
+import { addAuditColumns, applyScd } from '../core/patterns';
+import { crudCsv, pruneProcesses } from '../core/process';
 import { createSampleDocument } from '../core/sample';
 import {
   activeModel, activeSubmodel, getState, loadDocument, markSaved, requestFit, setUI, toast, updateDoc, updateModel,
 } from '../state/store';
 import { diagramSvg } from './Diagram';
 import {
-  CSV_FILE, forgetModelHandle, HTML_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE, saveFile, SVG_FILE, svgToPng,
-  YAML_FILE,
+  AVRO_FILE, CSV_FILE, DOCX_FILE, forgetModelHandle, HTML_FILE, JS_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE, saveFile,
+  SVG_FILE, svgToPng, YAML_FILE,
 } from './files';
 
 const baseName = (): string => (getState().ui.fileName || getState().doc.name || 'model').replace(/\.(dmj|json)$/i, '');
@@ -98,14 +102,23 @@ export async function exportReport(): Promise<void> {
 /** Delete key. In a submodel it removes entities from that submodel only unless `fromModel`. */
 export function deleteSelection(fromModel = false): void {
   const s = getState();
-  const { selEntities, selRels } = s.ui;
+  const { selEntities, selRels, selNote } = s.ui;
+  if (selNote) {
+    updateModel((m) => {
+      const target = m.submodels.find((x) => x.id === s.ui.submodelId);
+      if (target?.notes) target.notes = target.notes.filter((n) => n.id !== selNote);
+      if (target && !target.notes?.length) delete target.notes;
+    }, { selNote: null });
+    return;
+  }
   if (!selEntities.length && !selRels.length) return;
   const sub = activeSubmodel(s);
-  updateModel((m) => {
+  updateModel((m, d) => {
     for (const id of selRels) deleteRelationship(m, id);
     if (!selEntities.length) return;
     if (sub.isMain || fromModel) {
       deleteEntities(m, selEntities);
+      pruneProcesses(d);
     } else {
       const target = m.submodels.find((x) => x.id === sub.id);
       if (!target) return;
@@ -155,8 +168,18 @@ export function autoLayoutDiagram(style: LayoutStyle = 'hierarchical'): void {
     const display = m.notation === 'barker' ? { ...s.ui.prefs, attrMarks: true } : s.ui.prefs;
     const pos = layoutEntities(entities, rels, fkAttrIds(m), display, style);
     for (const e of entities) sub.positions[e.id] = pos[e.id];
+    // A new arrangement makes hand-made line routing meaningless.
+    delete sub.bends;
   });
   requestFit();
+}
+
+export function resetRouting(): void {
+  const s = getState();
+  updateModel((m) => {
+    const sub = m.submodels.find((x) => x.id === s.ui.submodelId);
+    if (sub) delete sub.bends;
+  });
 }
 
 export function alignSelection(mode: 'left' | 'top'): void {
@@ -185,6 +208,7 @@ export function deleteModel(modelId: Id): void {
   if (!model || !window.confirm(`Delete model "${model.name}"? This can be undone with Ctrl+Z.`)) return;
   updateDoc((d) => {
     d.models = d.models.filter((m) => m.id !== modelId);
+    pruneProcesses(d);
   });
   requestFit();
 }
@@ -239,4 +263,44 @@ export function inferModelRelationships(): void {
     n = inferRelationships(m).length;
   });
   toast(n ? `${n} relationship(s) inferred from column names. Review them; Ctrl+Z undoes all.` : 'No relationships could be inferred.');
+}
+
+export async function exportDocx(): Promise<void> {
+  const s = getState();
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const bytes = generateDocx(s.doc, date);
+  await saveFile(`${safeName(s.doc.name)} - data dictionary.docx`, new Blob([bytes], { type: DOCX_FILE.mime }), DOCX_FILE);
+}
+
+export async function exportAvro(): Promise<void> {
+  const model = activeModel();
+  await saveFile(`${safeName(model.name)}.avsc`, avroSchema(model), AVRO_FILE);
+}
+
+export async function exportMongo(): Promise<void> {
+  const model = activeModel();
+  await saveFile(`${safeName(model.name)}.mongodb.js`, mongoValidators(model), JS_FILE);
+}
+
+export async function exportCrudCsv(): Promise<void> {
+  const s = getState();
+  await saveFile(`${safeName(s.doc.name)} - CRUD matrix.csv`, crudCsv(s.doc, activeModel(s)), CSV_FILE);
+}
+
+/** Adds SCD or audit columns to every selected table. */
+export function applyPattern(kind: 'scd1' | 'scd2' | 'audit'): void {
+  const s = getState();
+  const ids = s.ui.selEntities;
+  if (!ids.length) return;
+  let added = 0;
+  updateModel((m) => {
+    for (const e of m.entities) {
+      if (!ids.includes(e.id) || e.kind !== 'table') continue;
+      const cols = kind === 'audit' ? addAuditColumns(m, e, s.doc.naming) : applyScd(m, e, kind === 'scd1' ? 1 : 2, s.doc.naming);
+      added += cols.length;
+    }
+  });
+  const label = kind === 'audit' ? 'audit' : kind === 'scd1' ? 'SCD type 1' : 'SCD type 2';
+  toast(added ? `${added} ${label} column(s) added. Ctrl+Z undoes.` : `The selection already has the ${label} columns.`);
 }

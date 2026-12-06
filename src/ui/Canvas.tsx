@@ -6,7 +6,8 @@ import { addSubtype } from '../core/subtypes';
 import {
   activeModel, activeSubmodel, getState, onFitRequest, setUI, toast, updateModel, useStore, viewport, zoomAt,
 } from '../state/store';
-import { buildScene, DiagramContent, type Scene } from './Diagram';
+import { uid } from '../core/util';
+import { buildScene, DiagramContent, type LiveEdit, type Scene } from './Diagram';
 
 const GRID = 10;
 const snapTo = (v: number, on: boolean) => (on ? Math.round(v / GRID) * GRID : Math.round(v));
@@ -14,7 +15,9 @@ const snapTo = (v: number, on: boolean) => (on ? Math.round(v / GRID) * GRID : M
 type Gesture =
   | { type: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { type: 'move'; start: Point; moved: boolean }
-  | { type: 'marquee'; start: Point; additive: boolean };
+  | { type: 'marquee'; start: Point; additive: boolean }
+  | { type: 'note'; id: Id; start: Point; resize: boolean; moved: boolean }
+  | { type: 'bend'; id: Id; start: Point; orig: number; horizontal: boolean; moved: boolean };
 
 const REL_TOOL: Record<string, { type: RelType; optional: boolean }> = {
   'rel-identifying': { type: 'identifying', optional: false },
@@ -27,7 +30,7 @@ const REL_TOOL: Record<string, { type: RelType; optional: boolean }> = {
 export function fitToWindow(scene?: Scene): void {
   const s = getState();
   const sc = scene ?? buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs);
-  const b = boundsOf(sc.rects.values());
+  const b = boundsOf([...sc.rects.values(), ...sc.notes]);
   if (!b) {
     setUI({ view: { x: 0, y: 0, zoom: 1 } });
     return;
@@ -65,6 +68,12 @@ export function Canvas() {
     marqueeRef.current = m;
     setMarqueeState(m);
   };
+  const [live, setLiveState] = useState<LiveEdit | null>(null);
+  const liveRef = useRef<LiveEdit | null>(null);
+  const setLive = (l: LiveEdit | null) => {
+    liveRef.current = l;
+    setLiveState(l);
+  };
   const [mouse, setMouse] = useState<Point | null>(null);
   const [size, setSize] = useState({ w: viewport.w, h: viewport.h });
   // True while the view is being panned or scrolled; lets dense diagrams drop detail mid-motion.
@@ -83,8 +92,8 @@ export function Canvas() {
     [prefs.level, prefs.showTypes, prefs.showNulls],
   );
   const scene = useMemo(
-    () => buildScene(model, sub, display, drag ? { ids: selEntities, dx: drag.dx, dy: drag.dy } : undefined),
-    [model, sub, display, drag, selEntities],
+    () => buildScene(model, sub, display, drag ? { ids: selEntities, dx: drag.dx, dy: drag.dy } : undefined, live ?? undefined),
+    [model, sub, display, drag, selEntities, live],
   );
 
   // Track canvas size; zoom-to-fit on request (model switch, import, auto layout).
@@ -156,6 +165,8 @@ export function Canvas() {
     const eid = target.closest('[data-eid]')?.getAttribute('data-eid') ?? null;
     const rid = target.closest('[data-rid]')?.getAttribute('data-rid') ?? null;
     const cid = target.closest('[data-cid]')?.getAttribute('data-cid') ?? null;
+    const nid = target.closest('[data-nid]')?.getAttribute('data-nid') ?? null;
+    const resizing = !!target.closest('[data-nresize]');
     const pt = toWorld(ev);
     (document.activeElement as HTMLElement | null)?.blur?.();
     svgRef.current!.setPointerCapture(ev.pointerId);
@@ -169,7 +180,7 @@ export function Canvas() {
 
     // Double click (detected here because pointer capture retargets click events).
     const now = Date.now();
-    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : cid ? `c:${cid}` : '';
+    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : cid ? `c:${cid}` : nid ? `n:${nid}` : '';
     const toolClick = s.ui.tool !== 'select';
     const dbl =
       !toolClick && hit !== '' && lastDown.current.id === hit && now - lastDown.current.t < 400 &&
@@ -186,6 +197,25 @@ export function Canvas() {
       setUI({ tool: ev.shiftKey ? s.ui.tool : 'select', selEntities: created ? [created] : [], selRels: [] });
       return;
     }
+    if (s.ui.tool === 'note') {
+      const id = uid();
+      updateModel((m) => {
+        const target = m.submodels.find((x) => x.id === s.ui.submodelId);
+        if (target) (target.notes ??= []).push({ id, text: '', x: snapTo(pt.x, s.ui.prefs.snap), y: snapTo(pt.y, s.ui.prefs.snap), w: 200, h: 90 });
+      });
+      setUI({ tool: 'select', selEntities: [], selRels: [], selNote: id, dialog: { type: 'note', id } });
+      return;
+    }
+    if (nid && s.ui.tool === 'select') {
+      if (dbl) {
+        setUI({ dialog: { type: 'note', id: nid }, selNote: nid, selEntities: [], selRels: [] });
+        return;
+      }
+      setUI({ selNote: nid, selEntities: [], selRels: [] });
+      gesture.current = { type: 'note', id: nid, start: pt, resize: resizing, moved: false };
+      return;
+    }
+    if (s.ui.selNote) setUI({ selNote: null });
     if (s.ui.tool === 'subtype') {
       if (!eid) {
         setUI({ relFrom: null });
@@ -244,8 +274,19 @@ export function Canvas() {
       return;
     }
     if (rid) {
-      if (dbl) setUI({ dialog: { type: 'relationship', id: rid }, selRels: [rid], selEntities: [] });
-      else setUI({ selRels: ev.shiftKey ? [...new Set([...s.ui.selRels, rid])] : [rid], selEntities: ev.shiftKey ? s.ui.selEntities : [] });
+      if (dbl) {
+        setUI({ dialog: { type: 'relationship', id: rid }, selRels: [rid], selEntities: [] });
+        return;
+      }
+      setUI({ selRels: ev.shiftKey ? [...new Set([...s.ui.selRels, rid])] : [rid], selEntities: ev.shiftKey ? s.ui.selEntities : [] });
+      // Dragging a line moves its middle segment (manual routing). Recursive lines have none.
+      const route = buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs).routes.get(rid);
+      if (route && route.points.length === 4 && !ev.shiftKey) {
+        gesture.current = {
+          type: 'bend', id: rid, start: pt, orig: activeSubmodel(s).bends?.[rid] ?? 0,
+          horizontal: route.parentSide === 'l' || route.parentSide === 'r', moved: false,
+        };
+      }
       return;
     }
     if (!ev.shiftKey) setUI({ selEntities: [], selRels: [] });
@@ -263,6 +304,19 @@ export function Canvas() {
       return;
     }
     const pt = toWorld(ev);
+    if (g.type === 'note' || g.type === 'bend') {
+      const dx = pt.x - g.start.x;
+      const dy = pt.y - g.start.y;
+      if (!g.moved && Math.abs(dx) + Math.abs(dy) < 3 / getState().ui.view.zoom) return;
+      g.moved = true;
+      const snap = getState().ui.prefs.snap;
+      if (g.type === 'note') {
+        setLive({ note: g.resize ? { id: g.id, dx: 0, dy: 0, dw: snapTo(dx, snap), dh: snapTo(dy, snap) } : { id: g.id, dx: snapTo(dx, snap), dy: snapTo(dy, snap), dw: 0, dh: 0 } });
+      } else {
+        setLive({ bend: { id: g.id, value: Math.max(-5000, Math.min(5000, snapTo(g.orig + (g.horizontal ? dx : dy), snap))) } });
+      }
+      return;
+    }
     if (g.type === 'move') {
       const dx = pt.x - g.start.x;
       const dy = pt.y - g.start.y;
@@ -285,6 +339,26 @@ export function Canvas() {
     if (!g) return;
     const d = dragRef.current;
     const box = marqueeRef.current;
+    const edit = liveRef.current;
+    if ((g.type === 'note' || g.type === 'bend') && g.moved && edit) {
+      const s = getState();
+      updateModel((m) => {
+        const target = m.submodels.find((x) => x.id === s.ui.submodelId);
+        if (!target) return;
+        const n = edit.note && target.notes?.find((x) => x.id === edit.note!.id);
+        if (n && edit.note) {
+          n.x += edit.note.dx;
+          n.y += edit.note.dy;
+          n.w = Math.max(60, n.w + edit.note.dw);
+          n.h = Math.max(30, n.h + edit.note.dh);
+        }
+        if (edit.bend) {
+          if (edit.bend.value) (target.bends ??= {})[edit.bend.id] = edit.bend.value;
+          else if (target.bends) delete target.bends[edit.bend.id];
+        }
+      });
+    }
+    setLive(null);
     if (g.type === 'move' && g.moved && d && (d.dx || d.dy)) {
       const s = getState();
       const ids = s.ui.selEntities;
@@ -316,7 +390,7 @@ export function Canvas() {
   };
   const armedRect = ui.relFrom ? scene.rects.get(ui.relFrom) : undefined;
   const cursor =
-    tool === 'pan' ? 'grab' : tool === 'entity' || tool === 'view' ? 'copy' : tool.startsWith('rel-') || tool === 'subtype' ? 'crosshair' : 'default';
+    tool === 'pan' ? 'grab' : tool === 'entity' || tool === 'view' || tool === 'note' ? 'copy' : tool.startsWith('rel-') || tool === 'subtype' ? 'crosshair' : 'default';
   const gridSize = GRID * 2 * view.zoom;
 
   return (
@@ -346,6 +420,7 @@ export function Canvas() {
             display={display}
             selEntities={selEntities}
             selRels={selRels}
+            selNote={ui.selNote}
             armedId={ui.relFrom}
             clip={clip}
             lod={view.zoom < 0.22}
@@ -366,7 +441,7 @@ export function Canvas() {
           )}
         </g>
       </svg>
-      {scene.entities.length === 0 && (
+      {scene.entities.length === 0 && scene.notes.length === 0 && (
         <div className="canvas-hint">
           <b>This diagram is empty.</b>
           <span>Pick the Entity tool and click here, import a SQL script (Tools &gt; Reverse Engineer), or open the sample (File &gt; Open Sample).</span>
@@ -375,10 +450,11 @@ export function Canvas() {
       {tool.startsWith('rel-') && (
         <div className="canvas-banner">{ui.relFrom ? 'Now click the child entity' : 'Click the parent entity'} &middot; Esc cancels</div>
       )}
+      {tool === 'note' && <div className="canvas-banner">Click where the note goes &middot; Esc cancels</div>}
       {tool === 'subtype' && (
         <div className="canvas-banner">{ui.relFrom ? 'Now click a subtype (Shift+click to add several)' : 'Click the supertype'} &middot; Esc cancels</div>
       )}
-      {prefs.overview && scene.entities.length > 0 && <Overview scene={scene} size={size} />}
+      {prefs.overview && (scene.entities.length > 0 || scene.notes.length > 0) && <Overview scene={scene} size={size} />}
     </div>
   );
 }
@@ -388,7 +464,7 @@ function Overview({ scene, size }: { scene: Scene; size: { w: number; h: number 
   const W = 190;
   const H = 130;
   const vp: Rect = { x: -view.x / view.zoom, y: -view.y / view.zoom, w: size.w / view.zoom, h: size.h / view.zoom };
-  const b = boundsOf([...scene.rects.values(), vp])!;
+  const b = boundsOf([...scene.rects.values(), ...scene.notes, vp])!;
   const k = Math.min(W / b.w, H / b.h);
   const ox = (W - b.w * k) / 2 - b.x * k;
   const oy = (H - b.h * k) / 2 - b.y * k;

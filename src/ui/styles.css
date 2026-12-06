@@ -183,3 +183,23 @@ table.grid td select { min-width: 110px; }
 .issues li > .link { flex: 1; }
 .rule-level { font-size: 12px; padding: 1px 2px; color: var(--muted); }
 details > summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+
+/* 0.4 */
+.props { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.props-row { display: grid; grid-template-columns: 200px 1fr 28px; gap: 4px; width: 100%; }
+.props-row button { padding: 2px 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0 6px; color: var(--muted); }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.lineage-graph { border: 1px solid var(--line); border-radius: 4px; overflow: auto; max-height: 62vh; background: #fff; }
+.lineage-graph svg { display: block; }
+.lg-node { cursor: pointer; }
+.lg-node:hover rect:first-of-type { fill: #eef6f5; }
+.crud-wrap { max-height: 48vh; }
+table.crud th.crud-col { vertical-align: bottom; height: 120px; padding: 4px 2px; }
+table.crud th.crud-col span { writing-mode: vertical-rl; transform: rotate(180deg); display: inline-block; max-height: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.crud .crud-proc { position: sticky; left: 0; background: #fff; min-width: 200px; z-index: 2; }
+table.crud thead .crud-proc { background: #eef2f7; z-index: 3; }
+table.crud td.crud-cell { white-space: nowrap; text-align: center; border-left: 1px solid #eef1f5; }
+.crud-op { padding: 0 3px; margin: 0 1px; font-size: 11px; min-width: 17px; border-color: transparent; color: #a3adbb; background: none; }
+.crud-op.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.crud-op.on:hover:not(:disabled) { background: var(--accent-2); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TagDef } from '../core/types';
 import { setUI } from '../state/store';
 
@@ -145,5 +145,50 @@ export function TagChips({ all, value, onChange, disabled }: { all: TagDef[]; va
       ))}
       {!all.length && !extra.length && <span className="muted">No tags defined (Governance &gt; Classification Tags).</span>}
     </div>
+  );
+}
+
+/**
+ * Editor for user-defined properties (name = value). Keeps its own rows so that half-typed
+ * entries are not lost; reports a clean map (empty names dropped, last duplicate wins).
+ * Give it a `key` that changes with the object being edited.
+ */
+export function PropsEditor({ value, onChange, disabled }: { value: Record<string, string> | undefined; onChange: (v: Record<string, string> | undefined) => void; disabled?: boolean }) {
+  const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value ?? {}));
+  const commit = (next: [string, string][]) => {
+    setRows(next);
+    const out: Record<string, string> = {};
+    for (const [k, v] of next) {
+      const key = k.trim().slice(0, 64);
+      if (key && key !== '__proto__' && key !== 'constructor' && key !== 'prototype') out[key] = v.slice(0, 4000);
+    }
+    onChange(Object.keys(out).length ? out : undefined);
+  };
+  return (
+    <div className="props">
+      {rows.map(([k, v], i) => (
+        <div className="props-row" key={i}>
+          <input value={k} placeholder="Property" maxLength={64} disabled={disabled} aria-label="Property name" onChange={(e) => commit(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
+          <input value={v} placeholder="Value" maxLength={4000} disabled={disabled} aria-label="Property value" onChange={(e) => commit(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
+          <button type="button" disabled={disabled} aria-label="Remove property" onClick={() => commit(rows.filter((_, j) => j !== i))}>×</button>
+        </div>
+      ))}
+      <button type="button" disabled={disabled} onClick={() => setRows([...rows, ['', '']])} data-testid="prop-add">+ Property</button>
+    </div>
+  );
+}
+
+/** Textarea for a list of values, one per line. Blank lines are kept while typing, dropped in the result. */
+export function LinesField({ value, onChange, rows = 4, placeholder, testId }: { value: string[] | undefined; onChange: (v: string[] | undefined) => void; rows?: number; placeholder?: string; testId?: string }) {
+  const [text, setText] = useState((value ?? []).join('\n'));
+  return (
+    <textarea
+      rows={rows} value={text} placeholder={placeholder} spellCheck={false} data-testid={testId}
+      onChange={(e) => {
+        setText(e.target.value);
+        const list = [...new Set(e.target.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+        onChange(list.length ? list : undefined);
+      }}
+    />
   );
 }

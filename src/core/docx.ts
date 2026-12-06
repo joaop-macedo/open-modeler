@@ -50,7 +50,7 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </w:styles>`;
 
 /** Builds the .docx bytes. `generatedAt` is printed on the cover (pass an ISO date string). */
-export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array {
+export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array<ArrayBuffer> {
   const body: string[] = [];
   body.push(para(doc.name, 'Title'));
   body.push(para(`Data dictionary${generatedAt ? ' · ' + generatedAt : ''} · ${doc.models.length} model(s)`, 'Subtle'));

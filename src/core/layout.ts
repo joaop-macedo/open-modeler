@@ -65,6 +65,36 @@ export interface EntityLayout {
   nullX: number;
 }
 
+/** Splits note text into lines that fit a width. Long words are broken. */
+export function wrapText(text: string, width: number, maxLines = 200): string[] {
+  const lines: string[] = [];
+  for (const paragraph of text.split(/\r?\n/)) {
+    let line = '';
+    for (let word of paragraph.split(/\s+/)) {
+      while (textWidth(word) > width && word.length > 1) {
+        // a single word wider than the box: cut it where it stops fitting
+        let cut = word.length - 1;
+        while (cut > 1 && textWidth((line ? line + ' ' : '') + word.slice(0, cut)) > width) cut--;
+        lines.push((line ? line + ' ' : '') + word.slice(0, cut));
+        line = '';
+        word = word.slice(cut);
+        if (lines.length >= maxLines) return lines;
+      }
+      const next = line ? `${line} ${word}` : word;
+      if (line && textWidth(next) > width) {
+        lines.push(line);
+        line = word;
+        if (lines.length >= maxLines) return lines;
+      } else {
+        line = next;
+      }
+    }
+    lines.push(line);
+    if (lines.length >= maxLines) return lines;
+  }
+  return lines;
+}
+
 export const attrLabel = (a: Attribute, fk: boolean, marks = false): string =>
   (marks ? (a.isPK ? '# ' : a.nullable ? 'o ' : '* ') : '') + (fk ? `${a.name} (FK)` : a.name);
 
@@ -128,8 +158,11 @@ function pickSides(p: Rect, c: Rect): [Side, Side] {
   return p.y + p.h / 2 <= c.y + c.h / 2 ? ['b', 't'] : ['t', 'b'];
 }
 
-/** Orthogonal routes for every relationship whose two ends are on the diagram. */
-export function computeRoutes(rels: Relationship[], rects: Map<Id, Rect>): Map<Id, Route> {
+/**
+ * Orthogonal routes for every relationship whose two ends are on the diagram.
+ * `bends` moves the middle segment of a line away from the half-way position (manual routing).
+ */
+export function computeRoutes(rels: Relationship[], rects: Map<Id, Rect>, bends?: Record<Id, number>): Map<Id, Route> {
   interface End {
     relId: Id;
     end: 'p' | 'c';
@@ -181,10 +214,10 @@ export function computeRoutes(rels: Relationship[], rects: Map<Id, Rect>): Map<I
       const top = rect.y - 28;
       points = [a, { x: out, y: a.y }, { x: out, y: top }, { x: b.x, y: top }, b];
     } else if (s[0] === 'l' || s[0] === 'r') {
-      const mid = (a.x + b.x) / 2;
+      const mid = (a.x + b.x) / 2 + (bends?.[r.id] ?? 0);
       points = [a, { x: mid, y: a.y }, { x: mid, y: b.y }, b];
     } else {
-      const mid = (a.y + b.y) / 2;
+      const mid = (a.y + b.y) / 2 + (bends?.[r.id] ?? 0);
       points = [a, { x: a.x, y: mid }, { x: b.x, y: mid }, b];
     }
     routes.set(r.id, { relId: r.id, points, parentSide: s[0], childSide: s[1] });

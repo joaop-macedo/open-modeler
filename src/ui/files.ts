@@ -17,6 +17,10 @@ export const CSV_FILE: FileType = { description: 'CSV (Excel)', mime: 'text/csv'
 export const JSON_FILE: FileType = { description: 'JSON', mime: 'application/json', extensions: ['.json'] };
 export const YAML_FILE: FileType = { description: 'YAML', mime: 'text/yaml', extensions: ['.yml', '.yaml'] };
 export const PNG_FILE: FileType = { description: 'PNG image', mime: 'image/png', extensions: ['.png'] };
+export const DOCX_FILE: FileType = { description: 'Word document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', extensions: ['.docx'] };
+export const AVRO_FILE: FileType = { description: 'Avro schema', mime: 'application/json', extensions: ['.avsc'] };
+export const JS_FILE: FileType = { description: 'mongosh script', mime: 'text/javascript', extensions: ['.js'] };
+export const SCHEMA_FILE: FileType = { description: 'Schema file', mime: 'application/json', extensions: ['.json', '.avsc', '.proto'] };
 
 type Handle = { name: string; createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>; getFile(): Promise<File> };
 type PickerWindow = Window & {

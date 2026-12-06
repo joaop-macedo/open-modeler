@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import { produce } from 'immer';
-import type { Attribute, Entity, EntityRole, Id, Relationship } from '../core/types';
-import { ENTITY_ROLES } from '../core/types';
+import type { Attribute, Entity, EntityRole, Id, IndexKind, Relationship } from '../core/types';
+import { ENTITY_ROLES, INDEX_KINDS } from '../core/types';
 import { convertType, parseType, typeNames } from '../core/datatypes';
-import { tableDDL } from '../core/ddl';
+import { INDEX_FEATURES, tableDDL } from '../core/ddl';
+import { addAuditColumns, applyScd } from '../core/patterns';
 import { newAttribute, replaceEntity } from '../core/model';
 import { uid, uniqueName } from '../core/util';
 import { activeModel, updateModel, useStore } from '../state/store';
-import { Check, closeDialog, Field, Modal, NumInput, Tabs, TagChips } from './common';
+import { Check, closeDialog, Field, Modal, NumInput, PropsEditor, Tabs, TagChips } from './common';
 
 const COLORS = ['', '#dbe7f6', '#d9f2e3', '#fdecc8', '#fbdada', '#e7defa', '#d5f0f5', '#e5e7eb'];
 
@@ -18,6 +19,7 @@ export function EntityEditor({ id }: { id: Id }) {
   const domains = useStore((s) => s.doc.domains);
   const tagDefs = useStore((s) => s.doc.tags);
   const glossary = useStore((s) => s.doc.glossary);
+  const naming = useStore((s) => s.doc.naming);
   const original = model.entities.find((e) => e.id === id);
   const [draft, setDraft] = useState<Entity | undefined>(original);
   const [tab, setTab] = useState<Tab>(original?.kind === 'view' ? 'general' : 'attrs');
@@ -62,7 +64,10 @@ export function EntityEditor({ id }: { id: Id }) {
     const i = draft.attributes.findIndex((a) => a.id === sel);
     edit((d) => {
       d.attributes = d.attributes.filter((a) => a.id !== sel);
-      for (const ix of d.indexes) ix.attributeIds = ix.attributeIds.filter((x) => x !== sel);
+      for (const ix of d.indexes) {
+        ix.attributeIds = ix.attributeIds.filter((x) => x !== sel);
+        if (ix.includeIds) ix.includeIds = ix.includeIds.filter((x) => x !== sel);
+      }
       d.indexes = d.indexes.filter((ix) => ix.attributeIds.length > 0);
     });
     setSel(draft.attributes[i + 1]?.id ?? draft.attributes[i - 1]?.id ?? null);
@@ -84,13 +89,20 @@ export function EntityEditor({ id }: { id: Id }) {
       ...draft,
       checks: checks.length ? checks : undefined,
       name,
-      attributes: draft.attributes.map((a) => ({ ...a, name: a.name.trim(), dataType: a.dataType.trim().toUpperCase() })),
+      retention: draft.retention?.trim() || undefined,
+      attributes: draft.attributes.map((a) => ({ ...a, name: a.name.trim(), dataType: a.dataType.trim().toUpperCase(), masking: a.masking?.trim() || undefined })),
+      indexes: draft.indexes.map((ix) => ({
+        ...ix,
+        where: ix.where?.trim() || undefined,
+        includeIds: ix.includeIds?.filter((x) => !ix.attributeIds.includes(x)).length ? ix.includeIds.filter((x) => !ix.attributeIds.includes(x)) : undefined,
+      })),
     };
     updateModel((m) => replaceEntity(m, clean));
     closeDialog();
   };
 
   const selected = draft.attributes.find((a) => a.id === sel);
+  const feat = model.platform ? INDEX_FEATURES[model.platform] : undefined;
   const types = typeNames(model.platform);
   const tabs: [Tab, string][] = view
     ? [['general', 'General']]
@@ -237,8 +249,18 @@ export function EntityEditor({ id }: { id: Id }) {
               </select>
               <span>Classification</span>
               <TagChips all={tagDefs} value={selected?.tags} disabled={!selected} onChange={(tags) => selected && editAttr(selected.id, (x) => void (x.tags = tags))} />
+              <span>Masking rule</span>
+              <input
+                disabled={!selected} list="masking-rules" value={selected?.masking ?? ''} maxLength={255} placeholder="e.g. hash, partial, redact" data-testid="attr-masking"
+                onChange={(e) => selected && editAttr(selected.id, (x) => void (x.masking = e.target.value || undefined))}
+              />
+              <datalist id="masking-rules">{['hash', 'partial', 'redact', 'tokenize', 'nullify', 'shuffle'].map((m) => <option key={m} value={m} />)}</datalist>
             </div>
           </div>
+          <details>
+            <summary>Properties of {selected?.name || words.one}</summary>
+            {selected && <PropsEditor key={selected.id} value={selected.props} onChange={(props) => editAttr(selected.id, (x) => void (x.props = props))} />}
+          </details>
         </>
       )}
 
@@ -274,8 +296,26 @@ export function EntityEditor({ id }: { id: Id }) {
                   <input value={ix.name} maxLength={255} onChange={(e) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.name = e.target.value))} />
                 </Field>
                 <Check label="Unique" checked={ix.unique} onChange={(v) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.unique = v))} />
+                {physical && (
+                  <Field label="Kind">
+                    <select
+                      value={ix.kind ?? ''} data-testid="index-kind"
+                      onChange={(e) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.kind = (e.target.value || undefined) as IndexKind | undefined))}
+                    >
+                      <option value="">Default (B-tree)</option>
+                      {INDEX_KINDS.map((k) => (
+                        <option key={k.id} value={k.id}>{k.label}{feat?.kinds.includes(k.id) ? '' : ` (not on ${model.platform})`}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
                 <button onClick={() => edit((d) => void (d.indexes = d.indexes.filter((x) => x.id !== ix.id)))}>Delete</button>
               </div>
+              {physical && (
+                <Field label={`Filter: WHERE condition of a partial index${feat?.where ? '' : ` (not supported on ${model.platform})`}`} wide>
+                  <input className="mono" value={ix.where ?? ''} maxLength={4000} placeholder="e.g. IS_ACTIVE = 1" data-testid="index-where" onChange={(e) => edit((d) => void (d.indexes.find((x) => x.id === ix.id)!.where = e.target.value || undefined))} />
+                </Field>
+              )}
               <div className="chips">
                 {draft.attributes.map((a) => {
                   const pos = ix.attributeIds.indexOf(a.id);
@@ -294,6 +334,26 @@ export function EntityEditor({ id }: { id: Id }) {
                   );
                 })}
               </div>
+              {physical && feat?.include && (!ix.kind || ix.kind === 'gist' || !feat.kinds.includes(ix.kind)) && (
+                <div className="chips">
+                  <span className="muted">Included (non-key) columns:</span>
+                  {draft.attributes.filter((a) => !ix.attributeIds.includes(a.id)).map((a) => {
+                    const on = ix.includeIds?.includes(a.id) ?? false;
+                    return (
+                      <button
+                        key={a.id} className={on ? 'chip on' : 'chip'} aria-pressed={on} data-testid="index-include"
+                        onClick={() => edit((d) => {
+                          const target = d.indexes.find((x) => x.id === ix.id)!;
+                          const next = on ? (target.includeIds ?? []).filter((x) => x !== a.id) : [...(target.includeIds ?? []), a.id];
+                          target.includeIds = next.length ? next : undefined;
+                        })}
+                      >
+                        {a.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ))}
           {!draft.indexes.length && <p className="muted">No {physical ? 'indexes' : 'alternate keys'} defined.</p>}
@@ -363,6 +423,31 @@ export function EntityEditor({ id }: { id: Id }) {
           <div className="field">
             <span>Classification</span>
             <TagChips all={tagDefs} value={draft.tags} onChange={(tags) => edit((d) => void (d.tags = tags))} />
+          </div>
+          {!view && (
+            <div className="row">
+              <Field label="Slowly changing dimension">
+                <select value={draft.scd ?? ''} data-testid="entity-scd" onChange={(e) => edit((d) => void (d.scd = e.target.value === '1' ? 1 : e.target.value === '2' ? 2 : undefined))}>
+                  <option value="">Not a slowly changing dimension</option>
+                  <option value="1">Type 1: overwrite</option>
+                  <option value="2">Type 2: keep history</option>
+                </select>
+              </Field>
+              <button
+                disabled={!draft.scd} data-testid="entity-scd-apply" title="Adds the columns this SCD type needs, named by the naming standards"
+                onClick={() => edit((d) => void applyScd(model, d, d.scd!, naming))}
+              >
+                Add SCD columns
+              </button>
+              <button onClick={() => edit((d) => void addAuditColumns(model, d, naming))} data-testid="entity-audit">Add audit columns</button>
+              <Field label="Retention" wide>
+                <input value={draft.retention ?? ''} maxLength={255} placeholder="e.g. 7 years after account closure" data-testid="entity-retention" onChange={(e) => edit((d) => void (d.retention = e.target.value || undefined))} />
+              </Field>
+            </div>
+          )}
+          <div className="field">
+            <span>Properties</span>
+            <PropsEditor value={draft.props} onChange={(props) => edit((d) => void (d.props = props))} />
           </div>
           {physical && !view && (
             <Field label="Storage clause (after the column list: partitioning, clustering, tablespace...)" wide>
