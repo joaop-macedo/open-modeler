@@ -1,8 +1,11 @@
 import type { Id } from '../core/types';
+import { dbtSchemaYaml, dictionaryCsv, jsonSchema, stmCsv } from '../core/exporters';
+import { inferRelationships } from '../core/infer';
 import { FILE_EXTENSION, parseDocument, serializeDocument } from '../core/io';
 import { layoutEntities } from '../core/layout';
 import {
-  createDocument, deleteEntities, deleteRelationship, duplicateEntities, fkAttrIds, mainSubmodel, submodelEntities,
+  createBaseline, createDocument, deleteEntities, deleteRelationship, duplicateEntities, fkAttrIds, mainSubmodel,
+  submodelEntities,
 } from '../core/model';
 import { generateReport } from '../core/report';
 import { createSampleDocument } from '../core/sample';
@@ -10,7 +13,10 @@ import {
   activeModel, activeSubmodel, getState, loadDocument, markSaved, requestFit, setUI, toast, updateDoc, updateModel,
 } from '../state/store';
 import { diagramSvg } from './Diagram';
-import { forgetModelHandle, HTML_FILE, MODEL_FILE, openTextFile, PNG_FILE, saveFile, SVG_FILE, svgToPng } from './files';
+import {
+  CSV_FILE, forgetModelHandle, HTML_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE, saveFile, SVG_FILE, svgToPng,
+  YAML_FILE,
+} from './files';
 
 const baseName = (): string => (getState().ui.fileName || getState().doc.name || 'model').replace(/\.(dmj|json)$/i, '');
 const safeName = (s: string): string => s.replace(/[^\w .-]+/g, '_').trim() || 'model';
@@ -61,16 +67,18 @@ export async function saveDocument(saveAs = false): Promise<void> {
   }
 }
 
+const tagColors = (): Map<string, string> => new Map(getState().doc.tags.map((t) => [t.name, t.color]));
+
 export async function exportSvg(): Promise<void> {
   const s = getState();
-  const { svg } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs);
+  const { svg } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
   await saveFile(`${safeName(activeModel(s).name)}.svg`, svg, SVG_FILE);
 }
 
 export async function exportPng(): Promise<void> {
   const s = getState();
   try {
-    const { svg, width, height } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs);
+    const { svg, width, height } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
     const blob = await svgToPng(svg, width, height);
     await saveFile(`${safeName(activeModel(s).name)}.png`, blob, PNG_FILE);
   } catch (err) {
@@ -82,7 +90,7 @@ export async function exportReport(): Promise<void> {
   const s = getState();
   const diagrams: Record<string, string> = {};
   for (const m of s.doc.models) {
-    if (m.entities.length && m.entities.length <= 400) diagrams[m.id] = diagramSvg(m, mainSubmodel(m), s.ui.prefs).svg;
+    if (!m.baselineOf && m.entities.length && m.entities.length <= 400) diagrams[m.id] = diagramSvg(m, mainSubmodel(m), s.ui.prefs, tagColors()).svg;
   }
   await saveFile(`${safeName(s.doc.name)} - data dictionary.html`, generateReport(s.doc, diagrams), HTML_FILE);
 }
@@ -185,4 +193,49 @@ export function deleteSubmodel(submodelId: Id): void {
     m.submodels = m.submodels.filter((x) => x.isMain || x.id !== submodelId);
   });
   requestFit();
+}
+
+export async function exportDictionaryCsv(): Promise<void> {
+  const s = getState();
+  await saveFile(`${safeName(s.doc.name)} - data dictionary.csv`, dictionaryCsv(s.doc), CSV_FILE);
+}
+
+export async function exportMappingsCsv(): Promise<void> {
+  const s = getState();
+  await saveFile(`${safeName(s.doc.name)} - source to target.csv`, stmCsv(s.doc), CSV_FILE);
+}
+
+export async function exportJsonSchema(): Promise<void> {
+  const model = activeModel();
+  await saveFile(`${safeName(model.name)}.schema.json`, jsonSchema(model), JSON_FILE);
+}
+
+export async function exportDbt(): Promise<void> {
+  const model = activeModel();
+  await saveFile('schema.yml', dbtSchemaYaml(model), YAML_FILE);
+}
+
+/** Freezes a copy of the active model so later changes can be compared against it. */
+export function saveBaseline(): void {
+  const s = getState();
+  const model = activeModel(s);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const base = (model.baselineOf ? model.name.replace(/ @ .*$/, '') : model.name) + ` @ ${stamp}`;
+  let name = base;
+  for (let i = 2; s.doc.models.some((m) => m.name === name); i++) name = `${base} (${i})`;
+  const baseline = createBaseline(model, name, now.toISOString());
+  updateDoc((d) => {
+    d.models.push(baseline);
+  });
+  toast(`Baseline saved: ${name}. Use Tools > Compare and Merge to diff against it.`);
+}
+
+export function inferModelRelationships(): void {
+  let n = 0;
+  updateModel((m) => {
+    n = inferRelationships(m).length;
+  });
+  toast(n ? `${n} relationship(s) inferred from column names. Review them; Ctrl+Z undoes all.` : 'No relationships could be inferred.');
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import type { TagDef } from '../core/types';
 import { setUI } from '../state/store';
 
 export const closeDialog = (): void => setUI({ dialog: null });
@@ -120,5 +121,29 @@ export function NumInput(props: { value: number | undefined; onChange: (v: numbe
         props.onChange(v === '' || !Number.isFinite(n) ? undefined : Math.trunc(n));
       }}
     />
+  );
+}
+
+/** Toggle chips for classification tags. */
+export function TagChips({ all, value, onChange, disabled }: { all: TagDef[]; value: string[] | undefined; onChange: (tags: string[] | undefined) => void; disabled?: boolean }) {
+  const on = new Set(value ?? []);
+  // Tags that are assigned but no longer in the catalogue stay visible so they can be removed.
+  const extra = (value ?? []).filter((t) => !all.some((d) => d.name === t)).map((name) => ({ name, color: '#64748b' }));
+  return (
+    <div className="chips">
+      {[...all, ...extra].map((t) => (
+        <button
+          key={t.name} type="button" disabled={disabled} title={(t as TagDef).description ?? ''}
+          className={on.has(t.name) ? 'chip tagchip on' : 'chip tagchip'} style={{ borderLeftColor: t.color }} aria-pressed={on.has(t.name)}
+          onClick={() => {
+            const next = on.has(t.name) ? (value ?? []).filter((x) => x !== t.name) : [...(value ?? []), t.name];
+            onChange(next.length ? next : undefined);
+          }}
+        >
+          {t.name}
+        </button>
+      ))}
+      {!all.length && !extra.length && <span className="muted">No tags defined (Governance &gt; Classification Tags).</span>}
+    </div>
   );
 }

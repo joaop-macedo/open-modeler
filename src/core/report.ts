@@ -1,5 +1,6 @@
 import type { ModelDocument } from './types';
-import { PLATFORM_LABEL } from './types';
+import { ENTITY_ROLES, KIND_LABEL, PLATFORM_LABEL } from './types';
+import { nodeLabel, validMappings } from './governance';
 import { formatType } from './datatypes';
 import { fkAttrIds } from './model';
 import { escapeHtml as h } from './util';
@@ -20,6 +21,7 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
     'th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f1f5f9}',
     '.muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}',
     'code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}',
+    '.tag{border:1px solid;border-left-width:5px;border-radius:3px;padding:0 4px;font-size:12px;white-space:nowrap}',
     '</style></head><body>',
     `<h1>${h(doc.name)}</h1><p class="muted">Data dictionary report &middot; ${doc.models.length} model(s)</p>`,
     '<nav>',
@@ -27,9 +29,12 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
   doc.models.forEach((m, i) => out.push(`<a href="#m${i}">${h(m.name)}</a>`));
   out.push('</nav>');
 
+  const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
+  const tagHtml = (tags?: string[]) =>
+    (tags ?? []).map((t) => `<span class="tag" style="border-color:${doc.tags.find((d) => d.name === t)?.color ?? '#64748b'}">${h(t)}</span>`).join(' ');
   doc.models.forEach((m, i) => {
     const fk = fkAttrIds(m);
-    const kind = m.kind === 'physical' && m.platform ? `Physical &middot; ${h(PLATFORM_LABEL[m.platform])}` : 'Logical';
+    const kind = m.kind === 'physical' && m.platform ? `Physical &middot; ${h(PLATFORM_LABEL[m.platform])}` : KIND_LABEL[m.kind];
     const tables = m.entities.filter((e) => e.kind === 'table');
     const views = m.entities.filter((e) => e.kind === 'view');
     out.push(`<h2 id="m${i}">${h(m.name)}</h2>`);
@@ -38,20 +43,34 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
     for (const e of m.entities) {
       out.push(`<h3>${h(e.schema ? `${e.schema}.${e.name}` : e.name)}${e.kind === 'view' ? ' <span class="muted">(view)</span>' : ''}</h3>`);
       if (e.definition) out.push(`<p>${h(e.definition)}</p>`);
+      const facts = [
+        e.role ? `Role: ${h(ENTITY_ROLES.find((r) => r.role === e.role)?.label ?? e.role)}` : '',
+        e.owner ? `Owner: ${h(e.owner)}` : '',
+        e.steward ? `Steward: ${h(e.steward)}` : '',
+        e.termId && term.has(e.termId) ? `Business term: ${h(term.get(e.termId)!)}` : '',
+        e.tags?.length ? `Classification: ${tagHtml(e.tags)}` : '',
+      ].filter(Boolean);
+      if (facts.length) out.push(`<p class="muted">${facts.join(' &middot; ')}</p>`);
       if (e.note) out.push(`<p class="muted">${h(e.note)}</p>`);
       if (e.kind === 'view') {
         out.push(`<pre><code>${h(e.viewSql ?? '')}</code></pre>`);
         continue;
       }
-      out.push('<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Definition</th></tr>');
+      out.push('<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Classification</th><th>Definition</th></tr>');
       for (const a of e.attributes) {
         const key = [a.isPK ? 'PK' : '', fk.has(a.id) ? 'FK' : ''].filter(Boolean).join(', ');
         out.push(
           `<tr><td>${h(a.name)}</td><td><code>${h(formatType(a))}</code></td><td>${a.nullable ? 'Yes' : 'No'}</td>` +
-            `<td>${key}</td><td>${h(a.defaultValue ?? '')}</td><td>${h(a.definition ?? '')}</td></tr>`,
+            `<td>${key}</td><td>${h(a.defaultValue ?? '')}</td><td>${tagHtml(a.tags)}</td>` +
+            `<td>${a.termId && term.has(a.termId) ? `<i>${h(term.get(a.termId)!)}</i>. ` : ''}${h(a.definition ?? '')}</td></tr>`,
         );
       }
       out.push('</table>');
+      if (e.checks?.length) {
+        out.push('<table><tr><th>Check constraint</th><th>Expression</th></tr>');
+        for (const c of e.checks) out.push(`<tr><td>${h(c.name)}</td><td><code>${h(c.expression)}</code></td></tr>`);
+        out.push('</table>');
+      }
       if (e.indexes.length) {
         out.push('<table><tr><th>Index</th><th>Unique</th><th>Columns</th></tr>');
         for (const ix of e.indexes) {
@@ -87,6 +106,25 @@ export function generateReport(doc: ModelDocument, diagrams: Record<string, stri
       out.push(
         `<tr><td>${h(d.name)}</td><td><code>${h(formatType(d))}</code></td><td>${d.nullable ? 'Yes' : 'No'}</td>` +
           `<td>${h(d.defaultValue ?? '')}</td><td>${h(d.definition ?? '')}</td></tr>`,
+      );
+    }
+    out.push('</table>');
+  }
+  if (doc.glossary.length) {
+    out.push('<h2>Business Glossary</h2><table><tr><th>Term</th><th>Definition</th><th>Synonyms</th><th>Steward</th></tr>');
+    for (const t of doc.glossary) {
+      out.push(`<tr><td>${h(t.name)}</td><td>${h(t.definition ?? '')}</td><td>${h(t.synonyms ?? '')}</td><td>${h(t.steward ?? '')}</td></tr>`);
+    }
+    out.push('</table>');
+  }
+  const mappings = validMappings(doc);
+  if (mappings.length) {
+    out.push('<h2>Source-to-Target Mappings</h2><table><tr><th>Target</th><th>Source</th><th>Transformation</th><th>Notes</th></tr>');
+    for (const mp of mappings) {
+      out.push(
+        `<tr><td>${h(nodeLabel(doc, { modelId: mp.targetModelId, entityId: mp.targetEntityId }, mp.targetAttrId))}</td>` +
+          `<td>${h(nodeLabel(doc, { modelId: mp.sourceModelId, entityId: mp.sourceEntityId }, mp.sourceAttrId))}</td>` +
+          `<td><code>${h(mp.expression ?? '')}</code></td><td>${h(mp.notes ?? '')}</td></tr>`,
       );
     }
     out.push('</table>');

@@ -168,3 +168,14 @@ textarea.code { white-space: pre; background: #f9fafc; }
   .modal { animation: pop 0.12s ease-out; }
   @keyframes pop { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 }
+.row.top { align-items: flex-start; }
+.badge.conceptual { background: #2563eb; }
+.badge.baseline { background: #64748b; }
+.chip.tagchip { border-left-width: 5px; border-radius: 4px; }
+.chip.tagchip.on { font-weight: 600; }
+.lineage { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 4px; max-height: 24vh; overflow: auto; }
+.lineage li { padding: 3px 8px; border-bottom: 1px solid #eef1f5; }
+.lineage .via { font-size: 11px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-right: 6px; color: var(--muted); }
+.h3 { font-weight: 700; margin-top: 4px; }
+input[type="color"] { padding: 0; width: 34px; height: 26px; }
+table.grid td select { min-width: 110px; }

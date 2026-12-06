@@ -86,6 +86,11 @@ export class Script {
     this.parts.push(this.platform === 'sqlserver' ? `${stmt};\nGO` : `${stmt};`);
   }
 
+  /** Adds text exactly as given (deployment hooks). */
+  raw(text: string): void {
+    if (text.trim()) this.parts.push(text.trim());
+  }
+
   get length(): number {
     return this.parts.length;
   }
@@ -112,6 +117,10 @@ export function createTable(sql: Sql, e: Entity, comments = true): string {
   const lines = e.attributes.map((a) => '    ' + columnDef(sql, a, comments));
   const pk = e.attributes.filter((a) => a.isPK);
   if (pk.length) lines.push(`    CONSTRAINT ${sql.q(pkName(e))} PRIMARY KEY (${sql.cols(pk.map((a) => a.name))})`);
+  // Snowflake has no CHECK constraints; generateDDL reports the ones it had to leave out.
+  if (sql.platform !== 'snowflake') {
+    for (const c of e.checks ?? []) lines.push(`    CONSTRAINT ${sql.q(c.name)} CHECK (${c.expression})`);
+  }
   let stmt = `CREATE TABLE ${sql.qn(e)} (\n${lines.join(',\n')}\n)`;
   if (sql.platform === 'mysql' && comments && e.definition) stmt += ` COMMENT=${sql.str(e.definition)}`;
   return stmt;
@@ -277,6 +286,10 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
 
   script.comment(`Model: ${model.name}\nPlatform: ${platform}\nTables: ${tables.length}, views: ${views.length}`);
 
+  if (model.preSql?.trim()) {
+    script.comment('Pre-deployment script');
+    script.raw(model.preSql);
+  }
   if (opts.dropFirst) {
     for (const v of views) script.add(platform === 'oracle' ? `DROP VIEW ${sql.qn(v)}` : `DROP VIEW IF EXISTS ${sql.qn(v)}`);
     for (const t of [...tables].reverse()) script.add(dropTableSql(sql, t));
@@ -287,6 +300,9 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
       continue;
     }
     script.add(createTable(sql, t, opts.comments));
+    if (platform === 'snowflake' && t.checks?.length) {
+      script.comment(`${t.checks.length} check constraint(s) on ${t.name} skipped: not supported on snowflake.`);
+    }
     if (opts.indexes) {
       for (const ix of t.indexes) {
         const stmt = createIndexSql(sql, t, indexInfo(t, ix));
@@ -312,6 +328,10 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
     }
     script.add(`CREATE VIEW ${sql.qn(v)} AS\n${body}`);
     if (opts.comments) for (const c of commentStatements(sql, v)) script.add(c);
+  }
+  if (model.postSql?.trim()) {
+    script.comment('Post-deployment script');
+    script.raw(model.postSql);
   }
   return script.toString();
 }

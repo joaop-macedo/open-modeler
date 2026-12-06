@@ -1,6 +1,7 @@
-import type { DataModel, Id } from './types';
+import type { DataModel, Entity, Id, Relationship } from './types';
 import { LOGICAL_TYPES } from './datatypes';
 import { isReserved, NAME_LIMIT } from './ddl';
+import { uid, uniqueName } from './util';
 
 export type Severity = 'error' | 'warning' | 'info';
 
@@ -9,6 +10,47 @@ export interface Issue {
   message: string;
   entityId?: Id;
   relId?: Id;
+  /** Set when the problem can be repaired automatically (see applyFixes). */
+  fix?: 'index-fk';
+}
+
+/** Child columns of a relationship, in parent key order. */
+function fkColumns(model: DataModel, r: Relationship): Id[] {
+  const parent = model.entities.find((e) => e.id === r.parentId);
+  if (!parent) return [];
+  const out: Id[] = [];
+  for (const pa of parent.attributes) {
+    const pair = r.pairs.find((p) => p.parentAttrId === pa.id);
+    if (pair) out.push(pair.childAttrId);
+  }
+  return out;
+}
+
+/** True when the primary key or an index of `child` starts with exactly these columns. */
+function hasSupportingIndex(child: Entity, cols: Id[]): boolean {
+  const starts = (list: Id[]) => cols.length <= list.length && new Set(list.slice(0, cols.length)).size === cols.length && cols.every((c) => list.slice(0, cols.length).includes(c));
+  return starts(child.attributes.filter((a) => a.isPK).map((a) => a.id)) || child.indexes.some((ix) => starts(ix.attributeIds));
+}
+
+/** Applies every automatic fix among `issues`. Returns how many were applied. Mutates `model`. */
+export function applyFixes(model: DataModel, issues: Issue[]): number {
+  let n = 0;
+  for (const issue of issues) {
+    if (issue.fix !== 'index-fk' || !issue.relId) continue;
+    const r = model.relationships.find((x) => x.id === issue.relId);
+    const child = r && model.entities.find((e) => e.id === r.childId);
+    if (!r || !child) continue;
+    const cols = fkColumns(model, r);
+    if (!cols.length || hasSupportingIndex(child, cols)) continue;
+    child.indexes.push({
+      id: uid(),
+      name: uniqueName(`IX_${r.name.replace(/^FK_/i, '')}`, child.indexes.map((ix) => ix.name), '_'),
+      unique: false,
+      attributeIds: cols,
+    });
+    n++;
+  }
+  return n;
 }
 
 const NEEDS_LENGTH = /^(VARCHAR2?|NVARCHAR2?|VARBINARY|RAW)$/;
@@ -48,6 +90,21 @@ export function validateModel(model: DataModel): Issue[] {
     if (!e.attributes.length) add('error', `${noun} "${e.name}" has no ${col}s.`, e.id);
     else if (!e.attributes.some((a) => a.isPK)) add('warning', `${noun} "${e.name}" has no primary key.`, e.id);
     if (!related.has(e.id) && model.entities.length > 1) add('info', `${noun} "${e.name}" has no relationships.`, e.id);
+    if (physical && !/^[A-Za-z_][A-Za-z0-9_$#]*$/.test(e.name)) add('warning', `"${e.name}" is not a plain identifier and must be quoted everywhere.`, e.id);
+    const classified = (e.tags?.length ?? 0) > 0 || e.attributes.some((a) => a.tags?.length);
+    if (classified && !e.owner?.trim()) add('warning', `${noun} "${e.name}" holds classified data but has no data owner.`, e.id);
+    // Dimensional and Data Vault structure rules.
+    const parentRoles = model.relationships
+      .filter((r) => r.childId === e.id && r.parentId !== e.id)
+      .map((r) => model.entities.find((x) => x.id === r.parentId)?.role);
+    if (e.role === 'fact' && !parentRoles.includes('dimension')) add('warning', `Fact "${e.name}" references no dimension.`, e.id);
+    if (e.role === 'hub' && parentRoles.length) add('warning', `Hub "${e.name}" must not depend on other tables.`, e.id);
+    if (e.role === 'link' && parentRoles.filter((r) => r === 'hub').length < 2) add('warning', `Link "${e.name}" should reference at least two hubs.`, e.id);
+    if (e.role === 'satellite' && !parentRoles.some((r) => r === 'hub' || r === 'link')) add('warning', `Satellite "${e.name}" must hang off a hub or a link.`, e.id);
+    for (const c of e.checks ?? []) {
+      if (!c.expression.trim()) add('error', `Check constraint "${c.name}" on "${e.name}" has no expression.`, e.id);
+      if (platform === 'snowflake') add('warning', `Check constraint "${c.name}" on "${e.name}" is not supported on snowflake and is left out of the DDL.`, e.id);
+    }
     if (!e.definition?.trim()) add('info', `${noun} "${e.name}" has no definition.`, e.id);
     const seen = new Set<string>();
     for (const a of e.attributes) {
@@ -99,6 +156,52 @@ export function validateModel(model: DataModel): Issue[] {
       if (limit && r.name.length > limit) add('error', `Foreign key name "${r.name}" is longer than ${limit} characters.`, undefined, r.id);
       if (r.onDelete === 'SET NULL' && !r.optional) {
         add('error', `Relationship "${r.name}" uses ON DELETE SET NULL but its foreign key is NOT NULL.`, undefined, r.id);
+      }
+    }
+  }
+  if (physical) {
+    // Foreign keys without a supporting index: slow joins and slow parent deletes.
+    if (platform !== 'snowflake') {
+      for (const r of model.relationships) {
+        const child = model.entities.find((e) => e.id === r.childId);
+        const cols = fkColumns(model, r);
+        if (child && cols.length && !hasSupportingIndex(child, cols)) {
+          issues.push({ severity: 'info', message: `Foreign key "${r.name}" on "${child.name}" has no supporting index.`, entityId: child.id, relId: r.id, fix: 'index-fk' });
+        }
+      }
+    }
+    // Circular foreign key dependencies (self references excluded): tables cannot be loaded in order.
+    const out = new Map<Id, Id[]>();
+    for (const r of model.relationships) {
+      if (r.parentId !== r.childId && r.pairs.length) out.set(r.parentId, [...(out.get(r.parentId) ?? []), r.childId]);
+    }
+    const state = new Map<Id, number>();
+    const reported = new Set<string>();
+    for (const start of model.entities) {
+      if (state.get(start.id)) continue;
+      const stack: { id: Id; next: number }[] = [{ id: start.id, next: 0 }];
+      state.set(start.id, 1);
+      while (stack.length) {
+        const top = stack[stack.length - 1];
+        const kids = out.get(top.id) ?? [];
+        if (top.next >= kids.length) {
+          state.set(top.id, 2);
+          stack.pop();
+          continue;
+        }
+        const kid = kids[top.next++];
+        if (state.get(kid) === 1) {
+          const cycle = stack.slice(stack.findIndex((s) => s.id === kid)).map((s) => s.id);
+          const key = [...cycle].sort().join('|');
+          if (!reported.has(key)) {
+            reported.add(key);
+            const names = cycle.map((id) => model.entities.find((e) => e.id === id)?.name ?? '?');
+            add('warning', `Circular foreign key dependency: ${[...names, names[0]].join(' -> ')}.`, kid);
+          }
+        } else if (!state.get(kid)) {
+          state.set(kid, 1);
+          stack.push({ id: kid, next: 0 });
+        }
       }
     }
   }

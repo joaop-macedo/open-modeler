@@ -1,13 +1,14 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { PLATFORM_LABEL } from '../core/types';
+import { KIND_LABEL, PLATFORM_LABEL } from '../core/types';
 import { serializeDocument } from '../core/io';
 import {
   activeModel, activeSubmodel, getState, redo, selectModel, setPrefs, setUI, undo, useStore, zoomAt,
   type Dialog, type Tool,
 } from '../state/store';
 import {
-  alignSelection, autoLayoutDiagram, deleteSelection, duplicateSelection, exportPng, exportReport, exportSvg,
-  newDocument, nudgeSelection, openDocument, openSample, saveDocument, selectAll,
+  alignSelection, autoLayoutDiagram, deleteSelection, duplicateSelection, exportDbt, exportDictionaryCsv,
+  exportJsonSchema, exportMappingsCsv, exportPng, exportReport, exportSvg, inferModelRelationships, newDocument,
+  nudgeSelection, openDocument, openSample, saveBaseline, saveDocument, selectAll,
 } from './actions';
 import { Canvas, fitToWindow } from './Canvas';
 import {
@@ -15,6 +16,7 @@ import {
   NamingDialog, NewModelDialog, RelationshipEditor, SubmodelDialog, ValidateDialog,
 } from './Dialogs';
 import { EntityEditor } from './EntityEditor';
+import { GlossaryDialog, ImpactDialog, MappingsDialog, TagsDialog } from './Governance';
 import { Explorer } from './Explorer';
 import { saveFile, MODEL_FILE } from './files';
 
@@ -36,6 +38,7 @@ function useMenus(): [string, MenuItem[]][] {
   const canRedo = useStore((s) => s.future.length > 0);
   const model = useStore((s) => activeModel(s));
   const hasSel = selEntityCount + selRelCount > 0;
+  const oneEntity = useStore((s) => (s.ui.selEntities.length === 1 ? s.ui.selEntities[0] : null));
   const sep: MenuItem = {};
   return [
     ['File', [
@@ -49,6 +52,9 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Export Diagram as SVG…', run: () => void exportSvg() },
       { label: 'Export Diagram as PNG…', run: () => void exportPng() },
       { label: 'Data Dictionary Report (HTML)…', run: () => void exportReport() },
+      { label: 'Data Dictionary (CSV for Excel)…', run: () => void exportDictionaryCsv() },
+      { label: 'JSON Schema…', run: () => void exportJsonSchema() },
+      { label: 'dbt schema.yml…', run: () => void exportDbt() },
     ]],
     ['Edit', [
       { label: 'Undo', shortcut: 'Ctrl+Z', run: undo, disabled: !canUndo },
@@ -65,6 +71,8 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'New Model…', run: open({ type: 'newModel' }) },
       { label: model.kind === 'logical' ? 'Generate Physical Model…' : 'Generate Model…', run: open({ type: 'derive' }) },
       { label: 'Model Properties…', run: open({ type: 'model', id: model.id }) },
+      { label: 'Save Baseline', run: saveBaseline },
+      { label: 'Infer Relationships from Names', run: inferModelRelationships },
       sep,
       { label: 'New Submodel…', run: open({ type: 'submodel' }) },
       sep,
@@ -77,6 +85,14 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Compare and Merge…', run: open({ type: 'compare' }) },
       sep,
       { label: 'Naming Standards…', run: open({ type: 'naming' }) },
+    ]],
+    ['Governance', [
+      { label: 'Business Glossary…', run: open({ type: 'glossary' }) },
+      { label: 'Classification Tags…', run: open({ type: 'tags' }) },
+      sep,
+      { label: 'Source-to-Target Mappings…', run: open({ type: 'mappings' }) },
+      { label: 'Lineage and Impact…', shortcut: 'F4', run: () => oneEntity && setUI({ dialog: { type: 'impact', id: oneEntity } }), disabled: !oneEntity },
+      { label: 'Export Mapping Specification (CSV)…', run: () => void exportMappingsCsv() },
     ]],
     ['Layout', [
       { label: 'Auto Layout', run: autoLayoutDiagram },
@@ -180,7 +196,7 @@ function ToolBar() {
       <button onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">Undo</button>
       <button onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)">Redo</button>
       <span className="tb-sep" />
-      {TOOLS.filter((t) => !t.logicalOnly || model.kind === 'logical').map((t) => (
+      {TOOLS.filter((t) => !t.logicalOnly || model.kind !== 'physical').map((t) => (
         <button
           key={t.tool} className={tool === t.tool ? 'tool on' : 'tool'} title={t.title} aria-pressed={tool === t.tool}
           data-testid={`tool-${t.tool}`}
@@ -217,7 +233,7 @@ function StatusBar() {
     <div className="statusbar">
       <span>{fileName || 'Unsaved document'}{dirty ? ' •' : ''}</span>
       <span>{model.name} / {sub.name}</span>
-      <span>{model.kind === 'physical' && model.platform ? PLATFORM_LABEL[model.platform] : 'Logical'}</span>
+      <span>{model.kind === 'physical' && model.platform ? PLATFORM_LABEL[model.platform] : KIND_LABEL[model.kind]}{model.baselineOf ? ' (baseline)' : ''}</span>
       <span>{model.notation === 'ie' ? "IE (crow's foot)" : 'IDEF1X'}</span>
       <span>{tables} {model.kind === 'physical' ? 'tables' : 'entities'}, {model.relationships.length} relationships</span>
       <span className="grow" />
@@ -259,6 +275,10 @@ function DialogHost() {
     case 'newModel': return <NewModelDialog />;
     case 'find': return <FindDialog />;
     case 'help': return <HelpDialog />;
+    case 'glossary': return <GlossaryDialog />;
+    case 'tags': return <TagsDialog />;
+    case 'mappings': return <MappingsDialog />;
+    case 'impact': return <ImpactDialog key={dialog.id} id={dialog.id} />;
   }
 }
 
@@ -297,6 +317,9 @@ function useShortcuts(): void {
       } else if (ev.key === 'F1') {
         ev.preventDefault();
         setUI({ dialog: { type: 'help' } });
+      } else if (ev.key === 'F4' && s.ui.selEntities.length === 1) {
+        ev.preventDefault();
+        setUI({ dialog: { type: 'impact', id: s.ui.selEntities[0] } });
       } else if (ev.key === 'F7') {
         ev.preventDefault();
         setUI({ dialog: { type: 'validate' } });
@@ -309,7 +332,7 @@ function useShortcuts(): void {
         const step = ev.shiftKey ? 50 : 10;
         nudgeSelection(ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0, ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0);
       } else if (TOOL_KEYS[key] && !ev.altKey) {
-        if (TOOL_KEYS[key] === 'rel-m2m' && activeModel(s).kind !== 'logical') return;
+        if (TOOL_KEYS[key] === 'rel-m2m' && activeModel(s).kind === 'physical') return;
         setUI({ tool: TOOL_KEYS[key], relFrom: null });
       }
     };

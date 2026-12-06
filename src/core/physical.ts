@@ -18,7 +18,7 @@ export function deriveModel(
   const targetPlatform = target.platform;
   target.notation = src.notation;
   target.sourceModelId = src.id;
-  const toPhysicalNames = src.kind === 'logical' && kind === 'physical';
+  const toPhysicalNames = src.kind !== 'physical' && kind === 'physical';
   const rename = (n: string) => (toPhysicalNames ? applyNaming(n, doc.naming) : n);
   const eMap = new Map<Id, Id>();
   const aMap = new Map<Id, Id>();
@@ -35,6 +35,12 @@ export function deriveModel(
       note: e.note,
       viewSql: e.viewSql,
       color: e.color,
+      role: e.role,
+      tags: e.tags ? [...e.tags] : undefined,
+      termId: e.termId,
+      owner: e.owner,
+      steward: e.steward,
+      checks: e.checks?.map((c) => ({ ...c, id: uid() })),
       sourceId: e.id,
       attributes: e.attributes.map((a) => {
         const t = convertType(a, src.platform, targetPlatform);
@@ -46,6 +52,7 @@ export function deriveModel(
           length: t.length,
           scale: t.scale,
           identity: kind === 'physical' ? a.identity : undefined,
+          tags: a.tags ? [...a.tags] : undefined,
           sourceId: a.id,
         };
         colNames.push(na.name);

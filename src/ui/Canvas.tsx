@@ -43,6 +43,8 @@ export function Canvas() {
   const sub = useStore((s) => activeSubmodel(s));
   const ui = useStore((s) => s.ui);
   const { view, prefs, tool } = ui;
+  const tagDefs = useStore((s) => s.doc.tags);
+  const tagColors = useMemo(() => new Map(tagDefs.map((t) => [t.name, t.color])), [tagDefs]);
   const hostRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -323,6 +325,7 @@ export function Canvas() {
             clip={clip}
             lod={view.zoom < 0.22}
             moving={moving}
+            tagColors={tagColors}
           />
           {armedRect && mouse && (
             <line

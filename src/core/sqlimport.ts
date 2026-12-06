@@ -1,6 +1,7 @@
 import type { Attribute, DataModel, Entity, Platform, RefAction, Relationship } from './types';
 import { MAX, sameType } from './datatypes';
 import { layoutEntities } from './layout';
+import { inferRelationships } from './infer';
 import { createModel, fkAttrIds, mainSubmodel, syncForeignKeys } from './model';
 import { uid, uniqueName } from './util';
 
@@ -144,6 +145,14 @@ class Cursor {
       else if (x.v === ')' && --depth === 0) return;
     }
   }
+  /** At '(': returns the source text between the parentheses and moves past the closing one. */
+  parenText(): string | null {
+    if (!this.p('(')) return null;
+    const open = this.t[this.i];
+    this.skipParens();
+    const close = this.t[this.i - 1];
+    return close && close !== open ? this.src.slice(open.b, close.a).trim() : null;
+  }
   /** At '(': reads a column name list such as (a, b DESC, c(10)). */
   colList(): string[] {
     const cols: string[] = [];
@@ -192,6 +201,7 @@ interface PTable extends QName {
   pk?: { name?: string; cols: string[] };
   indexes: PIndex[];
   fks: PFk[];
+  checks: { name?: string; expression: string }[];
   comment?: string;
 }
 interface PView extends QName {
@@ -278,6 +288,12 @@ function parseConstraint(c: Cursor, table: PTable, cname?: string): boolean {
     const cols = c.colList();
     const ref = parseReferences(c);
     if (ref) table.fks.push({ name: cname ?? inner, cols, ...ref });
+    return true;
+  }
+  if (k === 'CHECK' && c.p('(', 1)) {
+    c.i++;
+    const expression = c.parenText();
+    if (expression) table.checks.push({ name: cname, expression });
     return true;
   }
   return false;
@@ -392,7 +408,12 @@ function parseColumn(c: Cursor, table: PTable): void {
     } else if (u === 'CONSTRAINT') {
       c.i++;
       pending = c.ident();
-    } else if (u === 'CHECK' || u === 'AS') {
+    } else if (u === 'CHECK') {
+      c.i++;
+      const expression = c.parenText();
+      if (expression) table.checks.push({ name: pending, expression });
+      pending = undefined;
+    } else if (u === 'AS') {
       c.i++;
       if (c.p('(')) c.skipParens();
     } else if (u === 'COLLATE') {
@@ -418,15 +439,15 @@ function parseTableItem(c: Cursor, table: PTable): void {
   if (c.kw() === 'CONSTRAINT') {
     c.i++;
     if (!['PRIMARY', 'UNIQUE', 'FOREIGN', 'CHECK'].includes(c.kw())) cname = c.ident();
-    if (parseConstraint(c, table, cname)) return;
-    return; // CHECK or unsupported named constraint
+    parseConstraint(c, table, cname);
+    return;
   }
   const k = c.kw();
-  if (k === 'PRIMARY' || k === 'UNIQUE' || k === 'FOREIGN') {
+  if (k === 'PRIMARY' || k === 'UNIQUE' || k === 'FOREIGN' || (k === 'CHECK' && c.p('(', 1))) {
     parseConstraint(c, table);
     return;
   }
-  if (['CHECK', 'PERIOD', 'LIKE', 'EXCLUDE'].includes(k) && (c.p('(', 1) || k !== 'CHECK')) return;
+  if (['PERIOD', 'LIKE', 'EXCLUDE'].includes(k)) return;
   if (['INDEX', 'KEY', 'FULLTEXT', 'SPATIAL'].includes(k)) {
     const second = c.peek(1);
     const looksLikeIndex =
@@ -492,7 +513,7 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         parsed.warnings.push(`Table ${nm.name}: CREATE TABLE without a column list (e.g. AS SELECT) was skipped.`);
         return;
       }
-      const table: PTable = { ...nm, columns: [], indexes: [], fks: [] };
+      const table: PTable = { ...nm, columns: [], indexes: [], fks: [], checks: [] };
       c.i++;
       const items: Tok[][] = [];
       let cur: Tok[] = [];
@@ -595,7 +616,7 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         if (c.p('(')) table.indexes.push({ name: ixName, cols: c.colList(), unique: false });
         continue;
       }
-      if (!['PRIMARY', 'UNIQUE', 'FOREIGN'].includes(c.kw())) continue;
+      if (!['PRIMARY', 'UNIQUE', 'FOREIGN', 'CHECK'].includes(c.kw())) continue;
       if (!table) {
         if (!warned) parsed.warnings.push(`ALTER TABLE ${nm.name}: table is not defined in the script; constraint ignored.`);
         warned = true;
@@ -700,8 +721,13 @@ export interface ImportResult {
   relationships: number;
 }
 
+export interface ImportOptions {
+  /** When the script declares no foreign keys, infer relationships from column names. */
+  inferRelationships?: boolean;
+}
+
 /** Reverse-engineers a DDL script into a new physical model. */
-export function importSql(sql: string, platform: Platform, name = 'Imported'): ImportResult {
+export function importSql(sql: string, platform: Platform, name = 'Imported', options: ImportOptions = {}): ImportResult {
   const parsed = parseSql(sql);
   const warnings = [...parsed.warnings];
   const model = createModel('physical', name, platform);
@@ -773,6 +799,16 @@ export function importSql(sql: string, platform: Platform, name = 'Imported'): I
         attributeIds: ids as string[],
       });
     }
+    if (t.checks.length) {
+      entity.checks = [];
+      for (const ck of t.checks) {
+        entity.checks.push({
+          id: uid(),
+          name: uniqueName(ck.name ?? `CK_${t.name}`, entity.checks.map((x) => x.name), '_'),
+          expression: ck.expression,
+        });
+      }
+    }
     model.entities.push(entity);
     entityOf.set(t, entity);
   }
@@ -843,6 +879,11 @@ export function importSql(sql: string, platform: Platform, name = 'Imported'): I
   }
 
   syncForeignKeys(model);
+  let inferred = 0;
+  if (options.inferRelationships && model.relationships.length === 0) {
+    inferred = inferRelationships(model).length;
+    if (inferred) warnings.push(`${inferred} relationship(s) were inferred from column names; the script declares no foreign keys. Review them.`);
+  }
   const tables = model.entities.filter((e) => e.kind === 'table');
   mainSubmodel(model).positions = layoutEntities(model.entities, model.relationships, fkAttrIds(model));
   return {

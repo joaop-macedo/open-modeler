@@ -1,6 +1,6 @@
 import type {
   Attribute, Cardinality, DataModel, Domain, Entity, Id, ModelDocument, ModelKind, NamingStandards,
-  Platform, Point, Relationship, RelType, Submodel,
+  Platform, Point, Relationship, RelType, Submodel, TagDef,
 } from './types';
 import { convertType } from './datatypes';
 import { clone, uid, uniqueName } from './util';
@@ -32,6 +32,29 @@ export function defaultDomains(): Domain[] {
   ];
 }
 
+export function defaultTags(): TagDef[] {
+  return [
+    { name: 'PII', color: '#dc2626', description: 'Personally identifiable information' },
+    { name: 'Sensitive PII', color: '#9f1239', description: 'Special-category personal data (GDPR art. 9, LGPD art. 11)' },
+    { name: 'PHI', color: '#c026d3', description: 'Protected health information (HIPAA)' },
+    { name: 'PCI', color: '#ea580c', description: 'Payment card data (PCI-DSS)' },
+    { name: 'Confidential', color: '#ca8a04', description: 'Internal confidential data' },
+    { name: 'Masked', color: '#0891b2', description: 'Must be masked or tokenized outside production' },
+    { name: 'Public', color: '#16a34a', description: 'Approved for public release' },
+  ];
+}
+
+/** Frozen copy of a model. Object ids are kept so Compare can track renames against it. */
+export function createBaseline(model: DataModel, label: string, at: string): DataModel {
+  const copy = clone(model);
+  copy.id = uid();
+  copy.name = label;
+  copy.baselineOf = model.baselineOf ?? model.id;
+  copy.baselineAt = at;
+  for (const s of copy.submodels) s.id = uid();
+  return copy;
+}
+
 export function createModel(kind: ModelKind, name: string, platform?: Platform): DataModel {
   return {
     id: uid(),
@@ -53,6 +76,9 @@ export function createDocument(name = 'Untitled'): ModelDocument {
     models: [createModel('logical', 'Logical')],
     domains: defaultDomains(),
     naming: { ...DEFAULT_NAMING, abbreviations: DEFAULT_NAMING.abbreviations.map((a) => ({ ...a })) },
+    glossary: [],
+    tags: defaultTags(),
+    mappings: [],
   };
 }
 

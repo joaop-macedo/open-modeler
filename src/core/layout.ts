@@ -80,7 +80,9 @@ export function measureEntity(e: Entity, fkIds: Set<Id>, d: DisplayOptions): Ent
   const typeX = PAD + nameW + 16;
   const nullX = typeX + (typeW ? typeW + 14 : 0);
   const contentW = attrs.length ? nullX + (nullW ? nullW : -14) + PAD : 0;
-  const w = Math.ceil(Math.max(textWidth(title, true) + 2 * PAD + 8, contentW, 100) / 10) * 10;
+  // A role badge sits left of the centred title, so reserve room for it on both sides.
+  const badge = e.role ? 36 : 0;
+  const w = Math.ceil(Math.max(textWidth(title, true) + 2 * PAD + 8 + badge, contentW, 100) / 10) * 10;
   const rows: RowLayout[] = [];
   let y = HEADER_H;
   let sepY: number | null = null;

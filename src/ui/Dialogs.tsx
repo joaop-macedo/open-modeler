@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type {
   Cardinality, Domain, Id, ModelKind, NamingStandards, Notation, Platform, RefAction, RelType,
 } from '../core/types';
-import { CARDINALITIES, PLATFORM_LABEL, PLATFORMS, REF_ACTIONS } from '../core/types';
+import { CARDINALITIES, KIND_LABEL, PLATFORM_LABEL, PLATFORMS, REF_ACTIONS } from '../core/types';
 import { applyOps, compareModels, describeOp, opsToSql } from '../core/compare';
 import { formatType, LOGICAL_TYPES } from '../core/datatypes';
 import { DEFAULT_DDL, generateDDL, type DdlOptions } from '../core/ddl';
@@ -14,7 +14,7 @@ import { applyNaming } from '../core/naming';
 import { deriveModel } from '../core/physical';
 import { detectPlatform, importSql, type ImportResult } from '../core/sqlimport';
 import { uid, uniqueName } from '../core/util';
-import { validateModel } from '../core/validate';
+import { applyFixes, validateModel } from '../core/validate';
 import {
   activeModel, activeSubmodel, centerOn, getState, requestFit, selectModel, setUI, toast, updateDoc, updateModel,
   useStore,
@@ -31,7 +31,7 @@ const PlatformSelect = ({ value, onChange }: { value: Platform; onChange: (p: Pl
 );
 
 const modelLabel = (m: { name: string; kind: ModelKind; platform?: Platform }): string =>
-  `${m.name} (${m.kind === 'physical' && m.platform ? PLATFORM_LABEL[m.platform] : 'Logical'})`;
+  `${m.name} (${m.kind === 'physical' && m.platform ? PLATFORM_LABEL[m.platform] : KIND_LABEL[m.kind]})`;
 
 function ScriptBox({ text, fileName }: { text: string; fileName: string }) {
   return (
@@ -95,7 +95,7 @@ export function RelationshipEditor({ id }: { id: Id }) {
           <select value={type} onChange={(e) => setType(e.target.value as RelType)} data-testid="rel-type">
             <option value="identifying" disabled={recursive}>Identifying</option>
             <option value="non-identifying">Non-identifying</option>
-            {model.kind === 'logical' && <option value="many-to-many">Many-to-many</option>}
+            {model.kind !== 'physical' && <option value="many-to-many">Many-to-many</option>}
           </select>
         </Field>
         <Field label="Child cardinality">
@@ -136,10 +136,10 @@ export function RelationshipEditor({ id }: { id: Id }) {
 export function DeriveDialog() {
   const doc = useStore((s) => s.doc);
   const src = useStore((s) => activeModel(s));
-  const [kind, setKind] = useState<ModelKind>('physical');
+  const [kind, setKind] = useState<ModelKind>(src.kind === 'conceptual' ? 'logical' : 'physical');
   const [platform, setPlatform] = useState<Platform>(src.platform ?? 'sqlserver');
   const [name, setName] = useState('');
-  const defaultName = kind === 'physical' ? `Physical - ${PLATFORM_LABEL[platform]}` : 'Logical';
+  const defaultName = kind === 'physical' ? `Physical - ${PLATFORM_LABEL[platform]}` : KIND_LABEL[kind];
   const run = () => {
     const target = deriveModel(doc, src, kind, kind === 'physical' ? platform : undefined, uniqueName(name.trim() || defaultName, doc.models.map((m) => m.name), ' '));
     updateDoc((d) => void d.models.push(target), { dialog: null });
@@ -152,14 +152,14 @@ export function DeriveDialog() {
       <div className="row">
         <Field label="Generate">
           <select value={kind} onChange={(e) => setKind(e.target.value as ModelKind)}>
+            {src.kind !== 'logical' && <option value="logical">Logical model</option>}
             <option value="physical">Physical model</option>
-            {src.kind === 'physical' && <option value="logical">Logical model</option>}
           </select>
         </Field>
         {kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
       </div>
       <Field label="Model name" wide><input value={name} placeholder={defaultName} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
-      {src.kind === 'logical' && kind === 'physical' && (
+      {src.kind !== 'physical' && kind === 'physical' && (
         <p className="muted">Names follow the naming standards (Tools &gt; Naming Standards), data types are mapped to the platform, and many-to-many relationships become associative tables. Generated objects stay linked to their logical source for Compare.</p>
       )}
     </Modal>
@@ -172,7 +172,7 @@ export function NewModelDialog() {
   const [platform, setPlatform] = useState<Platform>('sqlserver');
   const [name, setName] = useState('');
   const run = () => {
-    const model = createModel(kind, uniqueName(name.trim() || (kind === 'physical' ? 'Physical' : 'Logical'), doc.models.map((m) => m.name), ' '), platform);
+    const model = createModel(kind, uniqueName(name.trim() || KIND_LABEL[kind], doc.models.map((m) => m.name), ' '), platform);
     updateDoc((d) => void d.models.push(model), { dialog: null });
     selectModel(model.id);
   };
@@ -180,7 +180,7 @@ export function NewModelDialog() {
     <Modal title="New Model" width={520} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={run}>Create</button></>}>
       <div className="row">
         <Field label="Type">
-          <select value={kind} onChange={(e) => setKind(e.target.value as ModelKind)}><option value="logical">Logical</option><option value="physical">Physical</option></select>
+          <select value={kind} onChange={(e) => setKind(e.target.value as ModelKind)} data-testid="new-kind"><option value="conceptual">Conceptual</option><option value="logical">Logical</option><option value="physical">Physical</option></select>
         </Field>
         {kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
       </div>
@@ -196,6 +196,8 @@ export function ModelDialog({ id }: { id: Id }) {
   const [docName, setDocName] = useState(doc.name);
   const [notation, setNotation] = useState<Notation>(model?.notation ?? 'ie');
   const [platform, setPlatform] = useState<Platform>(model?.platform ?? 'sqlserver');
+  const [preSql, setPreSql] = useState(model?.preSql ?? '');
+  const [postSql, setPostSql] = useState(model?.postSql ?? '');
   if (!model) return null;
   const save = () => {
     updateDoc((d) => {
@@ -204,7 +206,11 @@ export function ModelDialog({ id }: { id: Id }) {
       d.name = docName.trim() || d.name;
       m.name = name.trim() || m.name;
       m.notation = notation;
-      if (m.kind === 'physical') convertModelPlatform(m, platform);
+      if (m.kind === 'physical') {
+        convertModelPlatform(m, platform);
+        m.preSql = preSql.trim() ? preSql : undefined;
+        m.postSql = postSql.trim() ? postSql : undefined;
+      }
     }, { dialog: null });
   };
   return (
@@ -225,6 +231,17 @@ export function ModelDialog({ id }: { id: Id }) {
         {model.kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
       </div>
       {model.kind === 'physical' && platform !== model.platform && <p className="muted">Changing the platform converts every column data type to its {PLATFORM_LABEL[platform]} equivalent.</p>}
+      {model.baselineOf && <p className="muted">Baseline taken {model.baselineAt ? new Date(model.baselineAt).toLocaleString() : ''}. Compare it with the live model in Tools &gt; Compare and Merge.</p>}
+      {model.kind === 'physical' && (
+        <>
+          <Field label="Pre-deployment SQL (emitted before the generated DDL)" wide>
+            <textarea className="mono" rows={3} value={preSql} spellCheck={false} onChange={(e) => setPreSql(e.target.value)} data-testid="pre-sql" />
+          </Field>
+          <Field label="Post-deployment SQL (emitted after it)" wide>
+            <textarea className="mono" rows={3} value={postSql} spellCheck={false} onChange={(e) => setPostSql(e.target.value)} />
+          </Field>
+        </>
+      )}
     </Modal>
   );
 }
@@ -272,6 +289,7 @@ export function ImportDialog() {
   const [name, setName] = useState('');
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState('');
+  const [infer, setInfer] = useState(true);
   const load = async () => {
     try {
       const file = await openTextFile(SQL_FILE);
@@ -285,7 +303,7 @@ export function ImportDialog() {
   };
   const run = () => {
     setError('');
-    const res = importSql(sql, platform, uniqueName(name.trim() || `Imported - ${PLATFORM_LABEL[platform]}`, doc.models.map((m) => m.name), ' '));
+    const res = importSql(sql, platform, uniqueName(name.trim() || `Imported - ${PLATFORM_LABEL[platform]}`, doc.models.map((m) => m.name), ' '), { inferRelationships: infer });
     if (!res.tables && !res.views) {
       setError('No CREATE TABLE or CREATE VIEW statements were found in the script.');
       return;
@@ -324,6 +342,7 @@ export function ImportDialog() {
         onChange={(e) => setSql(e.target.value)}
         onPaste={(e) => setPlatform(detectPlatform(e.clipboardData.getData('text')))}
       />
+      <Check label="If the script declares no foreign keys, infer relationships from column names" checked={infer} onChange={setInfer} />
       <p className="muted">The script is parsed locally in this window. To reverse engineer a live database, export its schema as a DDL script first.</p>
     </Modal>
   );
@@ -342,7 +361,7 @@ export function CompareDialog() {
   const target = doc.models.find((m) => m.id === targetId);
   const ops = useMemo(() => {
     if (!source || !target || source.id === target.id) return [];
-    const rename = source.kind === 'logical' && target.kind === 'physical' ? (n: string) => applyNaming(n, doc.naming) : undefined;
+    const rename = source.kind !== 'physical' && target.kind === 'physical' ? (n: string) => applyNaming(n, doc.naming) : undefined;
     return compareModels(source, target, rename);
   }, [source, target, doc.naming]);
   const chosen = ops.filter((_, i) => !off.has(i));
@@ -395,7 +414,7 @@ export function CompareDialog() {
             {!ops.length && <p className="muted pad">The models match.</p>}
           </div>
           <div className="row end">
-            <span className="muted grow">Views are not compared.</span>
+            <span className="muted grow">Views and check constraints are not compared.</span>
             <button disabled={!chosen.length || target?.kind !== 'physical'} onClick={() => setShowSql((v) => !v)} title={target?.kind !== 'physical' ? 'The target must be a physical model' : ''} data-testid="cmp-sql">
               {showSql ? 'Hide' : 'Show'} ALTER script
             </button>
@@ -416,6 +435,14 @@ export function ValidateDialog() {
   const issues = useMemo(() => validateModel(model), [model]);
   const count = (sev: string) => issues.filter((i) => i.severity === sev).length;
   const shown = issues.filter((i) => showInfo || i.severity !== 'info');
+  const fixable = issues.filter((i) => i.fix);
+  const fixAll = () => {
+    let n = 0;
+    updateModel((m) => {
+      n = applyFixes(m, fixable);
+    });
+    toast(`${n} problem(s) fixed. Ctrl+Z undoes the change.`);
+  };
   const go = (entityId?: Id, relId?: Id) => {
     const s = getState();
     const scene = buildScene(model, activeSubmodel(s), s.ui.prefs);
@@ -430,6 +457,7 @@ export function ValidateDialog() {
       <div className="row">
         <span data-testid="validate-summary"><b>{count('error')}</b> errors · <b>{count('warning')}</b> warnings · <b>{count('info')}</b> notes</span>
         <span className="grow" />
+        {fixable.length > 0 && <button onClick={fixAll} data-testid="fix-all" title="Creates the missing foreign key indexes">Fix {fixable.length} automatically</button>}
         <Check label="Show notes" checked={showInfo} onChange={setShowInfo} />
       </div>
       <ul className="issues tall">
@@ -582,22 +610,46 @@ export function SubmodelDialog({ id }: { id?: Id }) {
 }
 
 export function FindDialog() {
-  const model = useStore((s) => activeModel(s));
+  const doc = useStore((s) => s.doc);
+  const activeId = useStore((s) => s.ui.modelId);
   const [q, setQ] = useState('');
+  const [everywhere, setEverywhere] = useState(true);
+  // Searches names, definitions, classification tags and bound glossary terms, in every live model.
   const results = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return [];
-    const out: { entityId: Id; label: string; detail: string }[] = [];
-    for (const e of model.entities) {
-      if (e.name.toLowerCase().includes(needle)) out.push({ entityId: e.id, label: e.name, detail: e.kind === 'view' ? 'view' : model.kind === 'physical' ? 'table' : 'entity' });
-      for (const a of e.attributes) {
-        if (a.name.toLowerCase().includes(needle)) out.push({ entityId: e.id, label: `${e.name}.${a.name}`, detail: formatType(a) });
+    const term = new Map(doc.glossary.map((t) => [t.id, `${t.name} ${t.synonyms ?? ''}`.toLowerCase()]));
+    const hit = (name: string, definition?: string, tags?: string[], termId?: Id): string | null => {
+      if (name.toLowerCase().includes(needle)) return '';
+      if (tags?.some((t) => t.toLowerCase().includes(needle))) return `tag ${tags.join(', ')}`;
+      if (termId && term.get(termId)?.includes(needle)) return 'business term';
+      if (definition?.toLowerCase().includes(needle)) return 'definition';
+      return null;
+    };
+    const out: { modelId: Id; entityId: Id; label: string; detail: string }[] = [];
+    for (const m of doc.models) {
+      if (m.baselineOf || (!everywhere && m.id !== activeId)) continue;
+      const prefix = everywhere ? `${m.name} / ` : '';
+      for (const e of m.entities) {
+        const why = hit(e.name, e.definition, e.tags, e.termId);
+        if (why !== null) out.push({ modelId: m.id, entityId: e.id, label: prefix + e.name, detail: why || (e.kind === 'view' ? 'view' : m.kind === 'physical' ? 'table' : 'entity') });
+        for (const a of e.attributes) {
+          const whyAttr = hit(a.name, a.definition, a.tags, a.termId);
+          if (whyAttr !== null) out.push({ modelId: m.id, entityId: e.id, label: `${prefix}${e.name}.${a.name}`, detail: whyAttr || formatType(a) });
+        }
+        if (out.length > 400) return out;
       }
-      if (out.length > 300) break;
     }
     return out;
-  }, [q, model]);
-  const go = (entityId: Id) => {
+  }, [q, doc, everywhere, activeId]);
+  const go = (modelId: Id, entityId: Id) => {
+    const model = doc.models.find((m) => m.id === modelId);
+    if (!model) return;
+    if (modelId !== getState().ui.modelId) {
+      selectModel(modelId);
+      setUI({ selEntities: [entityId], selRels: [], dialog: null });
+      return;
+    }
     const s = getState();
     let sub = activeSubmodel(s);
     if (!sub.isMain && !sub.entityIds.includes(entityId)) {
@@ -609,11 +661,14 @@ export function FindDialog() {
     if (rect) centerOn({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
   };
   return (
-    <Modal title="Find" width={520} footer={<button onClick={closeDialog}>Close</button>}>
-      <input data-autofocus className="wide-input" placeholder="Entity, table, attribute or column name" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && results[0] && go(results[0].entityId)} data-testid="find-input" />
+    <Modal title="Find" width={600} footer={<button onClick={closeDialog}>Close</button>}>
+      <div className="row">
+        <input data-autofocus className="wide-input" placeholder="Name, definition, classification tag or business term" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && results[0] && go(results[0].modelId, results[0].entityId)} data-testid="find-input" />
+        <Check label="All models" checked={everywhere} onChange={setEverywhere} />
+      </div>
       <div className="list tall">
         {results.map((r, i) => (
-          <button key={i} className="list-item" onClick={() => go(r.entityId)}>{r.label} <span className="muted">{r.detail}</span></button>
+          <button key={i} className="list-item" onClick={() => go(r.modelId, r.entityId)}>{r.label} <span className="muted">{r.detail}</span></button>
         ))}
         {q.trim() && !results.length && <p className="muted pad">Nothing found.</p>}
       </div>

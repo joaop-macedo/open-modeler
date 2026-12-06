@@ -1,6 +1,7 @@
 import { memo, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DataModel, Entity, Id, Notation, Point, Relationship, Submodel } from '../core/types';
+import { ENTITY_ROLES } from '../core/types';
 import { formatType } from '../core/datatypes';
 import {
   attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD,
@@ -37,9 +38,15 @@ interface BoxProps {
   showNulls: boolean;
   /** Low level of detail: zoomed out so far that text is unreadable; draw the box only. */
   lod: boolean;
+  /** Classification tag name -> colour, for the governance overlay. */
+  tagColors?: Map<string, string>;
 }
 
-export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, rounded, showTypes, showNulls, lod }: BoxProps) {
+const ROLE_COLOR: Record<string, string> = { Dimensional: '#0f766e', 'Data Vault': '#6d28d9', Other: '#475569' };
+const tagColor = (tags: string[], colors?: Map<string, string>): string => colors?.get(tags[0]) ?? '#64748b';
+
+export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, rounded, showTypes, showNulls, lod, tagColors }: BoxProps) {
+  const role = e.role ? ENTITY_ROLES.find((r) => r.role === e.role) : undefined;
   const view = e.kind === 'view';
   const head = e.color ?? (view ? '#e7defa' : '#dbe7f6');
   const stroke = selected ? SELECT : armed ? '#d97706' : INK;
@@ -60,12 +67,29 @@ export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, 
       <text x={l.w / 2} y={16.5} textAnchor="middle" fontWeight="bold" fill="#0f172a">
         {l.title}
       </text>
+      {role && (
+        <g>
+          <title>{role.group}: {role.label}</title>
+          <rect x={5} y={5} width={15} height={15} rx={3} fill={ROLE_COLOR[role.group]} />
+          <text x={12.5} y={16} textAnchor="middle" fontSize={10} fontWeight="bold" fill="#ffffff">{role.badge}</text>
+        </g>
+      )}
+      {e.tags && e.tags.length > 0 && (
+        <path d={`M${l.w - 15},1.5 H${l.w - 1.5} V15 Z`} fill={tagColor(e.tags, tagColors)}>
+          <title>Classification: {e.tags.join(', ')}</title>
+        </path>
+      )}
       {view && l.rows.length === 0 && l.sepY !== null && (
         <text x={PAD} y={HEADER_H + 14} fill="#7c6aa6" fontStyle="italic">view</text>
       )}
       {l.sepY !== null && !view && <line x1={0.5} y1={l.sepY} x2={l.w - 0.5} y2={l.sepY} stroke={INK} strokeWidth={0.75} />}
       {l.rows.map((r) => (
         <g key={r.attr.id}>
+          {r.attr.tags && r.attr.tags.length > 0 && (
+            <rect x={1.5} y={r.y - 10.5} width={3.5} height={13} fill={tagColor(r.attr.tags, tagColors)}>
+              <title>Classification: {r.attr.tags.join(', ')}</title>
+            </rect>
+          )}
           <text x={PAD} y={r.y} fill={r.fk ? '#1d4ed8' : '#0f172a'} fontWeight={r.attr.isPK ? 600 : undefined}>
             {attrLabel(r.attr, r.fk)}
           </text>
@@ -242,6 +266,7 @@ interface ContentProps {
   lod?: boolean;
   /** The view is being panned or zoomed right now. */
   moving?: boolean;
+  tagColors?: Map<string, string>;
 }
 
 /** Above this many visible lines, dashes are dropped while the view is moving. */
@@ -274,7 +299,7 @@ function lineWindow(clip: Rect): Rect {
   return lastWindow;
 }
 
-export function DiagramContent({ scene, notation, display, selEntities, selRels, armedId, clip, lod = false, moving = false }: ContentProps) {
+export function DiagramContent({ scene, notation, display, selEntities, selRels, armedId, clip, lod = false, moving = false, tagColors }: ContentProps) {
   const window = clip && !lod ? lineWindow(clip) : undefined;
   const visible: Relationship[] = [];
   for (const r of scene.rels) {
@@ -303,6 +328,7 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
             showTypes={display.showTypes}
             showNulls={display.showNulls}
             lod={lod}
+            tagColors={tagColors}
           />
         );
       })}
@@ -311,7 +337,9 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
 }
 
 /** Standalone SVG markup of a submodel (for export and reports). */
-export function diagramSvg(model: DataModel, sub: Submodel, display: DisplayOptions): { svg: string; width: number; height: number } {
+export function diagramSvg(
+  model: DataModel, sub: Submodel, display: DisplayOptions, tagColors?: Map<string, string>,
+): { svg: string; width: number; height: number } {
   const scene = buildScene(model, sub, display);
   const all: Rect[] = [...scene.rects.values()];
   for (const route of scene.routes.values()) for (const p of route.points) all.push({ x: p.x, y: p.y, w: 0, h: 0 });
@@ -322,7 +350,7 @@ export function diagramSvg(model: DataModel, sub: Submodel, display: DisplayOpti
   const svg = renderToStaticMarkup(
     <svg xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`${b.x - m} ${b.y - m} ${width} ${height}`}>
       <rect x={b.x - m} y={b.y - m} width={width} height={height} fill="#ffffff" />
-      <DiagramContent scene={scene} notation={model.notation} display={display} />
+      <DiagramContent scene={scene} notation={model.notation} display={display} tagColors={tagColors} />
     </svg>,
   );
   return { svg, width, height };

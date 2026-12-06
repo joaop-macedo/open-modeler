@@ -13,6 +13,9 @@ export const MODEL_FILE: FileType = { description: 'Modeler data model', mime: '
 export const SQL_FILE: FileType = { description: 'SQL script', mime: 'text/plain', extensions: ['.sql', '.ddl', '.txt'] };
 export const HTML_FILE: FileType = { description: 'HTML document', mime: 'text/html', extensions: ['.html'] };
 export const SVG_FILE: FileType = { description: 'SVG image', mime: 'image/svg+xml', extensions: ['.svg'] };
+export const CSV_FILE: FileType = { description: 'CSV (Excel)', mime: 'text/csv', extensions: ['.csv'] };
+export const JSON_FILE: FileType = { description: 'JSON', mime: 'application/json', extensions: ['.json'] };
+export const YAML_FILE: FileType = { description: 'YAML', mime: 'text/yaml', extensions: ['.yml', '.yaml'] };
 export const PNG_FILE: FileType = { description: 'PNG image', mime: 'image/png', extensions: ['.png'] };
 
 type Handle = { name: string; createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>; getFile(): Promise<File> };

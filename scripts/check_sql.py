@@ -18,7 +18,9 @@ except ImportError:
 
 failed = 0
 for path in sorted(pathlib.Path(sys.argv[1]).glob("*.sql")):
-    platform = path.stem.split("_", 1)[1]
+    platform = path.stem.rsplit("_", 1)[-1]
+    if platform not in DIALECT:
+        continue
     text = path.read_text()
     text = re.sub(r"^GO\s*$", "", text, flags=re.M)
     stmts = [s.strip() for s in text.split(";\n") if s.strip() and not all(l.startswith("--") or not l.strip() for l in s.splitlines())]

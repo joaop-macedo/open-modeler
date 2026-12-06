@@ -21,7 +21,11 @@ export type Dialog =
   | { type: 'model'; id: Id }
   | { type: 'newModel' }
   | { type: 'find' }
-  | { type: 'help' };
+  | { type: 'help' }
+  | { type: 'glossary' }
+  | { type: 'tags' }
+  | { type: 'mappings' }
+  | { type: 'impact'; id: Id };
 
 export interface Prefs extends DisplayOptions {
   grid: boolean;
@@ -149,7 +153,7 @@ function reconcile(doc: ModelDocument, ui: UIState): UIState {
   const selRels = ui.selRels.every((id) => relIds.has(id)) ? ui.selRels : ui.selRels.filter((id) => relIds.has(id));
   const relFrom = ui.relFrom && entityIds.has(ui.relFrom) ? ui.relFrom : null;
   let dialog = ui.dialog;
-  if (dialog?.type === 'entity' && !entityIds.has(dialog.id)) dialog = null;
+  if ((dialog?.type === 'entity' || dialog?.type === 'impact') && !entityIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'relationship' && !relIds.has(dialog.id)) dialog = null;
   if (
     model.id === ui.modelId && sub.id === ui.submodelId && selEntities === ui.selEntities &&

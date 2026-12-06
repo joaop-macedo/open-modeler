@@ -1,6 +1,20 @@
 export type Id = string;
 export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake';
-export type ModelKind = 'logical' | 'physical';
+export type ModelKind = 'conceptual' | 'logical' | 'physical';
+export const KIND_LABEL: Record<ModelKind, string> = { conceptual: 'Conceptual', logical: 'Logical', physical: 'Physical' };
+
+/** Role of an entity in a dimensional or Data Vault design. Drives a diagram badge and validation rules. */
+export type EntityRole = 'fact' | 'dimension' | 'bridge' | 'hub' | 'link' | 'satellite' | 'reference' | 'staging';
+export const ENTITY_ROLES: { role: EntityRole; label: string; badge: string; group: string }[] = [
+  { role: 'fact', label: 'Fact', badge: 'F', group: 'Dimensional' },
+  { role: 'dimension', label: 'Dimension', badge: 'D', group: 'Dimensional' },
+  { role: 'bridge', label: 'Bridge', badge: 'B', group: 'Dimensional' },
+  { role: 'hub', label: 'Hub', badge: 'H', group: 'Data Vault' },
+  { role: 'link', label: 'Link', badge: 'L', group: 'Data Vault' },
+  { role: 'satellite', label: 'Satellite', badge: 'S', group: 'Data Vault' },
+  { role: 'reference', label: 'Reference', badge: 'R', group: 'Other' },
+  { role: 'staging', label: 'Staging', badge: 'T', group: 'Other' },
+];
 export type Notation = 'ie' | 'idef1x';
 export type RelType = 'identifying' | 'non-identifying' | 'many-to-many';
 /** Cardinality on the child end of a relationship. */
@@ -34,6 +48,17 @@ export interface Attribute {
   definition?: string;
   /** Id of the object this one was generated from (logical <-> physical link). */
   sourceId?: Id;
+  /** Classification tag names (see ModelDocument.tags). */
+  tags?: string[];
+  /** Bound business glossary term. */
+  termId?: Id;
+}
+
+export interface CheckConstraint {
+  id: Id;
+  name: string;
+  /** Boolean SQL expression, without the surrounding CHECK ( ). */
+  expression: string;
 }
 
 export interface IndexDef {
@@ -56,6 +81,13 @@ export interface Entity {
   viewSql?: string;
   color?: string;
   sourceId?: Id;
+  role?: EntityRole;
+  checks?: CheckConstraint[];
+  tags?: string[];
+  termId?: Id;
+  /** Accountable business owner and day-to-day data steward. */
+  owner?: string;
+  steward?: string;
 }
 
 export interface FkPair {
@@ -109,6 +141,44 @@ export interface DataModel {
   relationships: Relationship[];
   submodels: Submodel[];
   sourceModelId?: Id;
+  /** SQL emitted verbatim before / after the generated DDL (deployment hooks). */
+  preSql?: string;
+  postSql?: string;
+  /** Set on a baseline: the model it is a frozen snapshot of, and when it was taken. */
+  baselineOf?: Id;
+  baselineAt?: string;
+}
+
+/** Business glossary term. */
+export interface Term {
+  id: Id;
+  name: string;
+  definition?: string;
+  /** Comma-separated synonyms and acronyms. */
+  synonyms?: string;
+  parentId?: Id;
+  steward?: string;
+}
+
+/** Classification tag (PII, GDPR, retention tier...). */
+export interface TagDef {
+  name: string;
+  color: string;
+  description?: string;
+}
+
+/** Source-to-target mapping: one lineage edge at entity or attribute level. */
+export interface Mapping {
+  id: Id;
+  sourceModelId: Id;
+  sourceEntityId: Id;
+  sourceAttrId?: Id;
+  targetModelId: Id;
+  targetEntityId: Id;
+  targetAttrId?: Id;
+  /** Transformation rule or SQL expression. */
+  expression?: string;
+  notes?: string;
 }
 
 export interface Domain {
@@ -138,4 +208,7 @@ export interface ModelDocument {
   models: DataModel[];
   domains: Domain[];
   naming: NamingStandards;
+  glossary: Term[];
+  tags: TagDef[];
+  mappings: Mapping[];
 }

@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { produce } from 'immer';
-import type { Attribute, Entity, Id, Relationship } from '../core/types';
+import type { Attribute, Entity, EntityRole, Id, Relationship } from '../core/types';
+import { ENTITY_ROLES } from '../core/types';
 import { convertType, parseType, typeNames } from '../core/datatypes';
 import { tableDDL } from '../core/ddl';
 import { newAttribute, replaceEntity } from '../core/model';
 import { uid, uniqueName } from '../core/util';
 import { activeModel, updateModel, useStore } from '../state/store';
-import { Check, closeDialog, Field, Modal, NumInput, Tabs } from './common';
+import { Check, closeDialog, Field, Modal, NumInput, Tabs, TagChips } from './common';
 
 const COLORS = ['', '#dbe7f6', '#d9f2e3', '#fdecc8', '#fbdada', '#e7defa', '#d5f0f5', '#e5e7eb'];
 
@@ -15,6 +16,8 @@ type Tab = 'attrs' | 'keys' | 'general' | 'ddl';
 export function EntityEditor({ id }: { id: Id }) {
   const model = useStore((s) => activeModel(s));
   const domains = useStore((s) => s.doc.domains);
+  const tagDefs = useStore((s) => s.doc.tags);
+  const glossary = useStore((s) => s.doc.glossary);
   const original = model.entities.find((e) => e.id === id);
   const [draft, setDraft] = useState<Entity | undefined>(original);
   const [tab, setTab] = useState<Tab>(original?.kind === 'view' ? 'general' : 'attrs');
@@ -76,8 +79,10 @@ export function EntityEditor({ id }: { id: Id }) {
       seen.add(n);
       if (!a.dataType.trim()) return setError(`"${a.name}" needs a data type.`);
     }
+    const checks = (draft.checks ?? []).filter((ck) => ck.expression.trim()).map((ck) => ({ ...ck, name: ck.name.trim() || `CK_${name}`, expression: ck.expression.trim() }));
     const clean: Entity = {
       ...draft,
+      checks: checks.length ? checks : undefined,
       name,
       attributes: draft.attributes.map((a) => ({ ...a, name: a.name.trim(), dataType: a.dataType.trim().toUpperCase() })),
     };
@@ -217,12 +222,23 @@ export function EntityEditor({ id }: { id: Id }) {
             </table>
             <datalist id="type-names">{types.map((t) => <option key={t} value={t} />)}</datalist>
           </div>
-          <Field label={selected ? `Definition of ${selected.name || words.one}` : 'Definition'} wide>
-            <textarea
-              rows={2} disabled={!selected} value={selected?.definition ?? ''} maxLength={100000}
-              onChange={(e) => selected && editAttr(selected.id, (x) => void (x.definition = e.target.value || undefined))}
-            />
-          </Field>
+          <div className="row top">
+            <Field label={selected ? `Definition of ${selected.name || words.one}` : 'Definition'} wide>
+              <textarea
+                rows={3} disabled={!selected} value={selected?.definition ?? ''} maxLength={100000}
+                onChange={(e) => selected && editAttr(selected.id, (x) => void (x.definition = e.target.value || undefined))}
+              />
+            </Field>
+            <div className="field" style={{ width: 330 }}>
+              <span>Business term</span>
+              <select disabled={!selected} value={selected?.termId ?? ''} onChange={(e) => selected && editAttr(selected.id, (x) => void (x.termId = e.target.value || undefined))}>
+                <option value="">—</option>
+                {glossary.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+              <span>Classification</span>
+              <TagChips all={tagDefs} value={selected?.tags} disabled={!selected} onChange={(tags) => selected && editAttr(selected.id, (x) => void (x.tags = tags))} />
+            </div>
+          </div>
         </>
       )}
 
@@ -281,6 +297,27 @@ export function EntityEditor({ id }: { id: Id }) {
             </div>
           ))}
           {!draft.indexes.length && <p className="muted">No {physical ? 'indexes' : 'alternate keys'} defined.</p>}
+          <div className="grid-toolbar">
+            <button
+              data-testid="check-add"
+              onClick={() => edit((d) => {
+                d.checks = [...(d.checks ?? []), { id: uid(), name: uniqueName(`CK_${d.name}`, (d.checks ?? []).map((x) => x.name), '_'), expression: '' }];
+              })}
+            >
+              + Add check constraint
+            </button>
+          </div>
+          {(draft.checks ?? []).map((ck) => (
+            <div className="row" key={ck.id}>
+              <Field label="Check name">
+                <input value={ck.name} maxLength={255} onChange={(e) => edit((d) => void (d.checks!.find((x) => x.id === ck.id)!.name = e.target.value))} />
+              </Field>
+              <Field label="Expression (SQL condition)" wide>
+                <input className="mono" value={ck.expression} maxLength={8000} placeholder="e.g. QTY > 0" data-testid="check-expr" onChange={(e) => edit((d) => void (d.checks!.find((x) => x.id === ck.id)!.expression = e.target.value))} />
+              </Field>
+              <button onClick={() => edit((d) => void (d.checks = d.checks!.filter((x) => x.id !== ck.id)))}>Delete</button>
+            </div>
+          ))}
         </>
       )}
 
@@ -297,6 +334,36 @@ export function EntityEditor({ id }: { id: Id }) {
           <Field label="Notes" wide>
             <textarea rows={3} value={draft.note ?? ''} maxLength={100000} onChange={(e) => edit((d) => void (d.note = e.target.value || undefined))} />
           </Field>
+          {!view && (
+            <div className="row">
+              <Field label="Design role">
+                <select value={draft.role ?? ''} onChange={(e) => edit((d) => void (d.role = (e.target.value || undefined) as EntityRole | undefined))} data-testid="entity-role">
+                  <option value="">(none)</option>
+                  {['Dimensional', 'Data Vault', 'Other'].map((g) => (
+                    <optgroup key={g} label={g}>
+                      {ENTITY_ROLES.filter((r) => r.group === g).map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
+                    </optgroup>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Business term">
+                <select value={draft.termId ?? ''} onChange={(e) => edit((d) => void (d.termId = e.target.value || undefined))}>
+                  <option value="">—</option>
+                  {glossary.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Data owner" wide>
+                <input value={draft.owner ?? ''} maxLength={255} data-testid="entity-owner" onChange={(e) => edit((d) => void (d.owner = e.target.value || undefined))} />
+              </Field>
+              <Field label="Data steward" wide>
+                <input value={draft.steward ?? ''} maxLength={255} onChange={(e) => edit((d) => void (d.steward = e.target.value || undefined))} />
+              </Field>
+            </div>
+          )}
+          <div className="field">
+            <span>Classification</span>
+            <TagChips all={tagDefs} value={draft.tags} onChange={(tags) => edit((d) => void (d.tags = tags))} />
+          </div>
           <div className="field">
             <span>Header color</span>
             <div className="swatches">

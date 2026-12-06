@@ -1,13 +1,14 @@
 {
   "name": "modeler",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/csp.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/csp.mjs && vite build --config vite.cli.config.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:cli": "vite build --config vite.cli.config.ts"
   },
   "dependencies": {
     "immer": "^11.2.14",
@@ -23,5 +24,8 @@
     "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
+  },
+  "bin": {
+    "modeler": "dist-cli/modeler.mjs"
   }
 }

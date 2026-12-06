@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { DataModel, Id } from '../core/types';
-import { PLATFORM_LABEL } from '../core/types';
+import { KIND_LABEL, PLATFORM_LABEL } from '../core/types';
 import { activeSubmodel, centerOn, getState, selectModel, setUI, useStore } from '../state/store';
 import { buildScene } from './Diagram';
 
@@ -51,14 +51,14 @@ export function Explorer() {
             <div key={m.id} className={active ? 'tree-model active' : 'tree-model'}>
               <div className="tree-model-head">
                 <button className="tree-model-name" onClick={() => selectModel(m.id)} title="Switch to this model" data-testid={`model-${m.name}`}>
-                  <span className={`badge ${m.kind}`}>{m.kind === 'physical' ? 'P' : 'L'}</span>
+                  <span className={`badge ${m.baselineOf ? 'baseline' : m.kind}`} title={m.baselineOf ? 'Baseline (snapshot)' : KIND_LABEL[m.kind]}>{m.baselineOf ? 'B' : KIND_LABEL[m.kind][0]}</span>
                   {m.name}
                 </button>
                 <button className="icon-btn" title="Model properties" onClick={() => setUI({ dialog: { type: 'model', id: m.id } })}>⋯</button>
               </div>
               {active && (
                 <>
-                  <div className="tree-sub muted">{m.kind === 'physical' && m.platform ? PLATFORM_LABEL[m.platform] : 'Logical model'}</div>
+                  <div className="tree-sub muted">{m.kind === 'physical' && m.platform ? PLATFORM_LABEL[m.platform] : `${KIND_LABEL[m.kind]} model`}{m.baselineOf ? ' · baseline' : ''}</div>
                   <Section title="Submodels" count={m.submodels.length}>
                     {m.submodels.map((s) => (
                       <div key={s.id} className="tree-row">
@@ -110,6 +110,11 @@ export function Explorer() {
           <div className="tree-model-head">
             <button className="tree-model-name" onClick={() => setUI({ dialog: { type: 'domains' } })}>
               <span className="badge dict">D</span>Data Dictionary <span className="muted">({doc.domains.length} domains)</span>
+            </button>
+          </div>
+          <div className="tree-model-head">
+            <button className="tree-model-name" onClick={() => setUI({ dialog: { type: 'glossary' } })}>
+              <span className="badge dict">G</span>Business Glossary <span className="muted">({doc.glossary.length} terms)</span>
             </button>
           </div>
         </div>

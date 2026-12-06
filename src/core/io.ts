@@ -1,9 +1,9 @@
 import type {
-  Attribute, Cardinality, DataModel, Domain, Entity, IndexDef, ModelDocument, NamingStandards, Notation,
-  Platform, Point, RefAction, Relationship, RelType, Submodel,
+  Attribute, Cardinality, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
+  NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, Submodel, TagDef, Term,
 } from './types';
-import { CARDINALITIES, PLATFORMS, REF_ACTIONS } from './types';
-import { DEFAULT_NAMING, syncForeignKeys } from './model';
+import { CARDINALITIES, ENTITY_ROLES, PLATFORMS, REF_ACTIONS } from './types';
+import { DEFAULT_NAMING, defaultTags, syncForeignKeys } from './model';
 import { uid } from './util';
 
 export const FILE_EXTENSION = '.dmj';
@@ -35,6 +35,11 @@ const id = (v: unknown): string => {
   return s && !FORBIDDEN_KEYS.has(s) ? s : uid();
 };
 const optId = (v: unknown): string | undefined => (typeof v === 'string' && v && !FORBIDDEN_KEYS.has(v) ? v.slice(0, 64) : undefined);
+const tagList = (v: unknown): string[] | undefined => {
+  const tags = [...new Set(arr(v, 32).filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.slice(0, 64)))];
+  return tags.length ? tags : undefined;
+};
+const COLOR = /^#[0-9a-fA-F]{6}$/;
 
 function parseAttribute(v: unknown): Attribute | null {
   if (!isObj(v)) return null;
@@ -52,6 +57,8 @@ function parseAttribute(v: unknown): Attribute | null {
     domainId: optId(v.domainId),
     definition: optStr(v.definition, 100000),
     sourceId: optId(v.sourceId),
+    tags: tagList(v.tags),
+    termId: optId(v.termId),
   };
 }
 
@@ -66,6 +73,12 @@ function parseEntity(v: unknown): Entity | null {
     const attributeIds = arr(raw.attributeIds, 64).filter((x): x is string => typeof x === 'string' && attrIds.has(x));
     if (attributeIds.length) indexes.push({ id: id(raw.id), name: str(raw.name, 255, 'IX'), unique: bool(raw.unique), attributeIds });
   }
+  const checks: CheckConstraint[] = [];
+  for (const raw of arr(v.checks, 500)) {
+    if (isObj(raw) && typeof raw.expression === 'string' && raw.expression.trim()) {
+      checks.push({ id: id(raw.id), name: str(raw.name, 255, 'CK'), expression: raw.expression.slice(0, 8000) });
+    }
+  }
   return {
     id: id(v.id),
     kind: v.kind === 'view' ? 'view' : 'table',
@@ -77,8 +90,14 @@ function parseEntity(v: unknown): Entity | null {
     definition: optStr(v.definition, 100000),
     note: optStr(v.note, 100000),
     viewSql: optStr(v.viewSql, 1000000),
-    color: typeof v.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.color) ? v.color : undefined,
+    color: typeof v.color === 'string' && COLOR.test(v.color) ? v.color : undefined,
     sourceId: optId(v.sourceId),
+    role: ENTITY_ROLES.some((r) => r.role === v.role) ? (v.role as EntityRole) : undefined,
+    checks: checks.length ? checks : undefined,
+    tags: tagList(v.tags),
+    termId: optId(v.termId),
+    owner: optStr(v.owner, 255),
+    steward: optStr(v.steward, 255),
   };
 }
 
@@ -96,7 +115,7 @@ function parsePositions(v: unknown, entityIds: Set<string>): Record<string, Poin
 
 function parseModel(v: unknown): DataModel | null {
   if (!isObj(v)) return null;
-  const kind = v.kind === 'physical' ? 'physical' : 'logical';
+  const kind = v.kind === 'physical' ? 'physical' : v.kind === 'conceptual' ? 'conceptual' : 'logical';
   const entities = arr(v.entities, 50000).map(parseEntity).filter((e): e is Entity => !!e);
   const byId = new Map(entities.map((e) => [e.id, e]));
   if (byId.size !== entities.length) throw new Error(`Model "${str(v.name, 80)}" has duplicate entity ids.`);
@@ -163,6 +182,10 @@ function parseModel(v: unknown): DataModel | null {
     relationships,
     submodels,
     sourceModelId: optId(v.sourceModelId),
+    preSql: optStr(v.preSql, 1000000),
+    postSql: optStr(v.postSql, 1000000),
+    baselineOf: optId(v.baselineOf),
+    baselineAt: optStr(v.baselineAt, 40),
   };
   syncForeignKeys(model);
   return model;
@@ -213,6 +236,71 @@ export function parseDocument(text: string): ModelDocument {
       definition: optStr(d.definition, 100000),
     });
   }
+  // Governance metadata. Files written by version 0.1 have none of it: defaults apply.
+  const glossary: Term[] = [];
+  for (const t of arr(raw.glossary, 50000)) {
+    if (!isObj(t) || typeof t.name !== 'string' || !t.name.trim()) continue;
+    glossary.push({
+      id: id(t.id),
+      name: t.name.slice(0, 255),
+      definition: optStr(t.definition, 100000),
+      synonyms: optStr(t.synonyms, 2000),
+      parentId: optId(t.parentId),
+      steward: optStr(t.steward, 255),
+    });
+  }
+  const termIds = new Set(glossary.map((t) => t.id));
+  for (const t of glossary) if (t.parentId && (!termIds.has(t.parentId) || t.parentId === t.id)) t.parentId = undefined;
+
+  let tags: TagDef[] = [];
+  if (Array.isArray(raw.tags)) {
+    const seen = new Set<string>();
+    for (const t of arr(raw.tags, 500)) {
+      if (!isObj(t) || typeof t.name !== 'string' || !t.name.trim() || seen.has(t.name.toLowerCase())) continue;
+      seen.add(t.name.toLowerCase());
+      tags.push({
+        name: t.name.slice(0, 64),
+        color: typeof t.color === 'string' && COLOR.test(t.color) ? t.color : '#64748b',
+        description: optStr(t.description, 2000),
+      });
+    }
+  } else {
+    tags = defaultTags();
+  }
+
+  // References that point nowhere are dropped here, so the rest of the app can trust them.
+  const modelById = new Map(models.map((m) => [m.id, m]));
+  for (const m of models) {
+    for (const e of m.entities) {
+      if (e.termId && !termIds.has(e.termId)) e.termId = undefined;
+      for (const a of e.attributes) if (a.termId && !termIds.has(a.termId)) a.termId = undefined;
+    }
+  }
+  const mappings: Mapping[] = [];
+  const hasAttr = (modelId: string, entityId: string, attrId?: string): boolean => {
+    const e = modelById.get(modelId)?.entities.find((x) => x.id === entityId);
+    return !!e && (!attrId || e.attributes.some((a) => a.id === attrId));
+  };
+  for (const m of arr(raw.mappings, 500000)) {
+    if (!isObj(m)) continue;
+    const mapping: Mapping = {
+      id: id(m.id),
+      sourceModelId: str(m.sourceModelId, 64),
+      sourceEntityId: str(m.sourceEntityId, 64),
+      sourceAttrId: optId(m.sourceAttrId),
+      targetModelId: str(m.targetModelId, 64),
+      targetEntityId: str(m.targetEntityId, 64),
+      targetAttrId: optId(m.targetAttrId),
+      expression: optStr(m.expression, 8000),
+      notes: optStr(m.notes, 8000),
+    };
+    if (
+      hasAttr(mapping.sourceModelId, mapping.sourceEntityId, mapping.sourceAttrId) &&
+      hasAttr(mapping.targetModelId, mapping.targetEntityId, mapping.targetAttrId)
+    ) {
+      mappings.push(mapping);
+    }
+  }
   return {
     format: 'modeler-dm',
     version: 1,
@@ -220,5 +308,8 @@ export function parseDocument(text: string): ModelDocument {
     models,
     domains,
     naming: parseNaming(raw.naming),
+    glossary,
+    tags,
+    mappings,
   };
 }
