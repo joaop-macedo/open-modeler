@@ -5,14 +5,20 @@
  * Exit codes: 0 ok, 1 usage or input error, 2 a check failed (validation problems, drift, differences).
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 import type { DataModel, ModelDocument, Platform } from '../src/core/types';
 import { PLATFORMS } from '../src/core/types';
 import { compareModels, describeOp, opsToSql } from '../src/core/compare';
 import { generateDDL } from '../src/core/ddl';
 import { dbtSchemaYaml, dictionaryCsv, jsonSchema, stmCsv } from '../src/core/exporters';
 import { parseDocument, serializeDocument } from '../src/core/io';
+import * as modelApi from '../src/core/model';
 import { createDocument } from '../src/core/model';
+import { deriveModel } from '../src/core/physical';
+import { addSubtype } from '../src/core/subtypes';
+import { uid } from '../src/core/util';
 import { applyNaming } from '../src/core/naming';
 import { generateReport } from '../src/core/report';
 import { detectPlatform, importSql } from '../src/core/sqlimport';
@@ -27,6 +33,7 @@ const HELP = `modeler <command> [options]
   import   <schema.sql> [--platform P] [--infer] [--out FILE.dmj]     reverse engineer a DDL script into a model file
   export   <file.dmj> --format csv|stm|jsonschema|dbt|html [--model NAME] [--out FILE]
   models   <file.dmj>                                                 list the models in a file
+  run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
 Platforms: ${PLATFORMS.join(', ')}. Output goes to stdout unless --out is given.`;
 
@@ -82,7 +89,12 @@ function emit(text: string, out: string | true | undefined): void {
   }
 }
 
-function run(argv: string[]): number {
+/** Functions handed to automation scripts (modeler run). */
+const scriptApi = {
+  ...modelApi, addSubtype, deriveModel, validateModel, generateDDL, compareModels, describeOp, opsToSql, importSql, applyNaming, uid,
+};
+
+async function run(argv: string[]): Promise<number> {
   const { pos, opt } = parseArgs(argv);
   const [command, ...files] = pos;
   if (!command || opt.help || command === 'help') {
@@ -90,6 +102,18 @@ function run(argv: string[]): number {
     return command || opt.help ? 0 : 1;
   }
   switch (command) {
+    case 'run': {
+      // The script is the user's own code and runs with their permissions, like any Node script.
+      if (!files[0]) throw new UsageError('Missing script file.');
+      const doc = load(files[1]);
+      const mod = await import(pathToFileURL(resolve(files[0])).href);
+      if (typeof mod.default !== 'function') throw new UsageError(`${files[0]} must export a default function (doc, api) => ...`);
+      await mod.default(doc, scriptApi);
+      // Whatever the script did, the result must still be a valid document.
+      const checked = parseDocument(serializeDocument(doc));
+      if (typeof opt.out === 'string') emit(serializeDocument(checked), opt.out);
+      return 0;
+    }
     case 'models': {
       const doc = load(files[0]);
       for (const m of doc.models) {
@@ -104,7 +128,7 @@ function run(argv: string[]): number {
       const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
       let failing = 0;
       for (const m of models) {
-        for (const issue of validateModel(m)) {
+        for (const issue of validateModel(m, doc.rules)) {
           const rank = { error: 0, warning: 1, info: 2 }[issue.severity];
           if (rank > level) continue;
           failing++;
@@ -183,9 +207,12 @@ process.stdout.on('error', (err: NodeJS.ErrnoException) => {
   throw err;
 });
 
-try {
-  process.exitCode = run(process.argv.slice(2));
-} catch (err) {
-  process.stderr.write(`${err instanceof UsageError ? err.message : `Unexpected error: ${(err as Error).stack}`}\n`);
-  process.exitCode = 1;
-}
+run(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err) => {
+    process.stderr.write(`${err instanceof UsageError ? err.message : `Unexpected error: ${(err as Error).stack}`}\n`);
+    process.exitCode = 1;
+  },
+);

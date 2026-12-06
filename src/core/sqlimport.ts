@@ -1,4 +1,5 @@
-import type { Attribute, DataModel, Entity, Platform, RefAction, Relationship } from './types';
+import type { Attribute, DataModel, Entity, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
+import { BACKSLASH_STRINGS } from './ddl';
 import { MAX, sameType } from './datatypes';
 import { layoutEntities } from './layout';
 import { inferRelationships } from './infer';
@@ -19,7 +20,7 @@ interface Tok {
 const WORD_START = /[A-Za-z_@#\u0080-￿]/;
 const WORD_PART = /[A-Za-z0-9_@#$\u0080-￿]/;
 
-export function tokenize(src: string): Tok[] {
+export function tokenize(src: string, backslashEscapes = false): Tok[] {
   const out: Tok[] = [];
   const n = src.length;
   let i = 0;
@@ -27,6 +28,12 @@ export function tokenize(src: string): Tok[] {
     let j = i + 1;
     let v = '';
     while (j < n) {
+      if (backslashEscapes && kind === 's' && src[j] === '\\' && j + 1 < n) {
+        const e = src[j + 1];
+        v += e === 'n' ? '\n' : e === 't' ? '\t' : e;
+        j += 2;
+        continue;
+      }
       if (src[j] === close) {
         if (src[j + 1] === close) {
           v += close;
@@ -126,9 +133,12 @@ class Cursor {
   name(): QName | null {
     const parts: string[] = [];
     for (;;) {
+      const tok = this.peek();
       const id = this.ident();
       if (id === undefined) break;
-      parts.push(id);
+      // BigQuery writes a whole path inside one pair of backticks: `project.dataset.table`.
+      if (tok?.k === 'q' && id.includes('.')) parts.push(...id.split('.').filter(Boolean));
+      else parts.push(id);
       if (!this.eatP('.')) break;
     }
     if (!parts.length) return null;
@@ -299,6 +309,18 @@ function parseConstraint(c: Cursor, table: PTable, cname?: string): boolean {
   return false;
 }
 
+/** At OPTIONS(...): returns the description option (BigQuery) and moves past the list. */
+function optionsDescription(c: Cursor): string | undefined {
+  c.i++;
+  const start = c.i;
+  c.skipParens();
+  for (let i = start; i + 2 < c.i; i++) {
+    const [k, eq, v] = [c.t[i], c.t[i + 1], c.t[i + 2]];
+    if (k.k === 'w' && k.v.toLowerCase() === 'description' && eq.k === 'p' && eq.v === '=' && (v.k === 's' || v.k === 'q')) return v.v;
+  }
+  return undefined;
+}
+
 function parseColumn(c: Cursor, table: PTable): void {
   const nameTok = c.peek();
   if (!nameTok || (nameTok.k !== 'w' && nameTok.k !== 'q')) return;
@@ -425,6 +447,9 @@ function parseColumn(c: Cursor, table: PTable): void {
         col.comment = s.v;
         c.i++;
       }
+    } else if (u === 'OPTIONS' && c.p('(', 1)) {
+      const text = optionsDescription(c);
+      if (text !== undefined) col.comment = text;
     } else if (c.p('(')) {
       c.skipParens();
     } else {
@@ -471,11 +496,21 @@ function parseTableItem(c: Cursor, table: PTable): void {
   parseColumn(c, table);
 }
 
+interface PObject {
+  kind: SchemaObjectKind;
+  name: string;
+  sql: string;
+}
 interface Parsed {
   tables: PTable[];
   views: PView[];
+  objects: PObject[];
   warnings: string[];
 }
+const OBJECT_KINDS: Record<string, SchemaObjectKind> = {
+  SEQUENCE: 'sequence', PROCEDURE: 'procedure', PROC: 'procedure', FUNCTION: 'function', TRIGGER: 'trigger',
+  SCHEMA: 'schema', SYNONYM: 'synonym',
+};
 
 const keyOf = (n: QName): string => n.name.toLowerCase();
 
@@ -491,18 +526,43 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
   if (first === 'CREATE') {
     let j = 1;
     let unique = false;
+    let materialized = false;
     let kind = '';
     while (j < Math.min(t.length, 10)) {
       const u = c.kw(j);
       if (u === 'UNIQUE') unique = true;
+      if (u === 'MATERIALIZED') materialized = true;
       if (u === 'TABLE' || u === 'VIEW' || u === 'INDEX') {
         kind = u;
         break;
       }
-      if (['PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'SCHEMA', 'DATABASE', 'TYPE', 'EXTENSION', 'ROLE', 'USER', 'PACKAGE'].includes(u)) return;
+      if (OBJECT_KINDS[u]) {
+        // Kept verbatim as a schema object: sequences, procedures, functions, triggers...
+        c.i = j + 1;
+        c.eat('IF', 'NOT', 'EXISTS');
+        const nm = c.name();
+        if (!nm) return;
+        const procedural = ['procedure', 'function', 'trigger'].includes(OBJECT_KINDS[u]);
+        // A body full of semicolons can only be told apart from the next statement when it is
+        // dollar-quoted (PostgreSQL) or the script uses GO batches (handled in parseSql).
+        if (procedural && !t.some((x) => x.k === 's' && src[x.a] === '$')) {
+          parsed.warnings.push(`${OBJECT_KINDS[u]} ${nm.name} was not imported: its end cannot be determined in this script.`);
+          return;
+        }
+        parsed.objects.push({ kind: OBJECT_KINDS[u], name: nm.name, sql: src.slice(t[0].a, t[t.length - 1].b).trim() });
+        return;
+      }
+      if (['DATABASE', 'TYPE', 'EXTENSION', 'ROLE', 'USER', 'PACKAGE'].includes(u)) return;
       j++;
     }
     if (!kind) return;
+    if (kind === 'VIEW' && materialized) {
+      c.i = j + 1;
+      c.eat('IF', 'NOT', 'EXISTS');
+      const nm = c.name();
+      if (nm) parsed.objects.push({ kind: 'materialized view', name: nm.name, sql: src.slice(t[0].a, t[t.length - 1].b).trim() });
+      return;
+    }
     c.i = j + 1;
     if (kind === 'INDEX') c.eat('CONCURRENTLY');
     c.eat('IF', 'NOT', 'EXISTS');
@@ -540,6 +600,10 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
           c.eatP('=');
           const s = c.peek();
           if (s?.k === 's') table.comment = s.v;
+        } else if (c.kw() === 'OPTIONS' && c.p('(', 1)) {
+          const text = optionsDescription(c);
+          if (text !== undefined) table.comment = text;
+          continue;
         }
         c.i++;
       }
@@ -676,11 +740,25 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
   }
 }
 
-export function parseSql(sql: string): Parsed {
-  // T-SQL batch separators behave like statement terminators.
-  const src = sql.replace(/^[ \t]*GO[ \t]*(?:--.*)?$/gim, ';');
-  const tokens = tokenize(src);
-  const parsed: Parsed = { tables: [], views: [], warnings: [] };
+export function parseSql(sql: string, backslashEscapes = false): Parsed {
+  const parsed: Parsed = { tables: [], views: [], objects: [], warnings: [] };
+  // T-SQL: GO ends a batch. A batch that creates a procedure, function or trigger is one object,
+  // whatever semicolons its body contains.
+  for (const batch of sql.split(/^[ \t]*GO[ \t]*(?:--.*)?$/gim)) {
+    const head = /^\s*(?:--.*\n\s*)*CREATE\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|TRIGGER)\s+([^\s(]+)/i.exec(batch);
+    if (head && /^[ \t]*GO[ \t]*$/im.test(sql)) {
+      const kind = OBJECT_KINDS[head[1].toUpperCase()];
+      const name = head[2].split('.').pop()!.replace(/[[\]"`]/g, '');
+      parsed.objects.push({ kind, name, sql: batch.trim().replace(/;+\s*$/, '') });
+      continue;
+    }
+    parseBatch(batch, backslashEscapes, parsed);
+  }
+  return parsed;
+}
+
+function parseBatch(src: string, backslashEscapes: boolean, parsed: Parsed): void {
+  const tokens = tokenize(src, backslashEscapes);
   let stmt: Tok[] = [];
   const flush = () => {
     if (stmt.length) {
@@ -697,17 +775,20 @@ export function parseSql(sql: string): Parsed {
     else stmt.push(tok);
   }
   flush();
-  return parsed;
 }
 
 export function detectPlatform(sql: string): Platform {
-  const score: Record<Platform, number> = { sqlserver: 0, postgres: 0, mysql: 0, oracle: 0, snowflake: 0 };
+  const score: Record<Platform, number> = { sqlserver: 0, postgres: 0, mysql: 0, oracle: 0, snowflake: 0, bigquery: 0, redshift: 0, databricks: 0, synapse: 0 };
   const count = (re: RegExp) => (sql.match(re) ?? []).length;
   score.sqlserver = count(/\[[A-Za-z_]\w*\]/g) + 3 * count(/^\s*GO\s*$/gim) + 2 * count(/\b(NVARCHAR|DATETIME2|UNIQUEIDENTIFIER|IDENTITY\s*\()/gi);
   score.mysql = count(/`/g) / 2 + 3 * count(/\b(AUTO_INCREMENT|ENGINE\s*=)/gi);
   score.oracle = 2 * count(/\b(VARCHAR2|NVARCHAR2|NUMBER\s*\(|CLOB)\b/gi);
   score.postgres = 2 * count(/\b(SERIAL|BIGSERIAL|BYTEA|JSONB|TIMESTAMPTZ)\b/gi) + count(/::/g);
-  score.snowflake = 3 * count(/\b(VARIANT|TIMESTAMP_NTZ|TIMESTAMP_TZ|TIMESTAMP_LTZ|AUTOINCREMENT)\b/gi);
+  score.snowflake = 3 * count(/\b(VARIANT|TIMESTAMP_TZ|TIMESTAMP_LTZ|AUTOINCREMENT)\b/gi) + count(/\bTIMESTAMP_NTZ\b/gi);
+  score.bigquery = 3 * count(/\b(INT64|FLOAT64|BIGNUMERIC)\b/gi) + 3 * count(/\bOPTIONS\s*\(/gi) + count(/\bSTRING\b/gi);
+  score.redshift = 3 * count(/\b(DISTKEY|SORTKEY|DISTSTYLE|VARBYTE|SUPER)\b/gi);
+  score.databricks = 3 * count(/\b(TBLPROPERTIES|USING\s+DELTA)\b/gi) + count(/\bSTRING\b/gi);
+  score.synapse = 4 * count(/\b(DISTRIBUTION\s*=|NONCLUSTERED\s*\([^)]*\)\s*NOT\s+ENFORCED)/gi);
   let best: Platform = 'sqlserver';
   for (const p of Object.keys(score) as Platform[]) if (score[p] > score[best]) best = p;
   return best;
@@ -728,9 +809,15 @@ export interface ImportOptions {
 
 /** Reverse-engineers a DDL script into a new physical model. */
 export function importSql(sql: string, platform: Platform, name = 'Imported', options: ImportOptions = {}): ImportResult {
-  const parsed = parseSql(sql);
+  const parsed = parseSql(sql, BACKSLASH_STRINGS.has(platform));
   const warnings = [...parsed.warnings];
   const model = createModel('physical', name, platform);
+  if (parsed.objects.length) {
+    model.objects = [];
+    for (const o of parsed.objects) {
+      model.objects.push({ id: uid(), kind: o.kind, name: uniqueName(o.name, model.objects.map((x) => x.name), '_'), sql: o.sql });
+    }
+  }
   const entityOf = new Map<PTable, Entity>();
 
   for (const t of parsed.tables) {

@@ -9,7 +9,8 @@ import sys
 import sqlglot
 from sqlglot.errors import ParseError
 
-DIALECT = {"sqlserver": "tsql", "postgres": "postgres", "mysql": "mysql", "oracle": "oracle", "snowflake": "snowflake"}
+DIALECT = {"sqlserver": "tsql", "postgres": "postgres", "mysql": "mysql", "oracle": "oracle", "snowflake": "snowflake",
+           "bigquery": "bigquery", "redshift": "redshift", "databricks": "databricks", "synapse": "tsql"}
 
 try:
     import pglast
@@ -23,6 +24,10 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob("*.sql")):
         continue
     text = path.read_text()
     text = re.sub(r"^GO\s*$", "", text, flags=re.M)
+    if platform == "synapse":
+        # sqlglot's T-SQL grammar predates Synapse's NOT ENFORCED keys (documented by Microsoft);
+        # strip the suffix so the rest of each statement is still checked.
+        text = text.replace(" NOT ENFORCED", "")
     stmts = [s.strip() for s in text.split(";\n") if s.strip() and not all(l.startswith("--") or not l.strip() for l in s.splitlines())]
     bad = 0
     for stmt in stmts:

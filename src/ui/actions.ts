@@ -2,7 +2,7 @@ import type { Id } from '../core/types';
 import { dbtSchemaYaml, dictionaryCsv, jsonSchema, stmCsv } from '../core/exporters';
 import { inferRelationships } from '../core/infer';
 import { FILE_EXTENSION, parseDocument, serializeDocument } from '../core/io';
-import { layoutEntities } from '../core/layout';
+import { layoutEntities, type LayoutStyle } from '../core/layout';
 import {
   createBaseline, createDocument, deleteEntities, deleteRelationship, duplicateEntities, fkAttrIds, mainSubmodel,
   submodelEntities,
@@ -145,14 +145,15 @@ export function nudgeSelection(dx: number, dy: number): void {
   });
 }
 
-export function autoLayoutDiagram(): void {
+export function autoLayoutDiagram(style: LayoutStyle = 'hierarchical'): void {
   const s = getState();
   updateModel((m) => {
     const sub = m.submodels.find((x) => x.id === s.ui.submodelId) ?? mainSubmodel(m);
     const entities = submodelEntities(m, sub);
     const ids = new Set(entities.map((e) => e.id));
     const rels = m.relationships.filter((r) => ids.has(r.parentId) && ids.has(r.childId));
-    const pos = layoutEntities(entities, rels, fkAttrIds(m), s.ui.prefs);
+    const display = m.notation === 'barker' ? { ...s.ui.prefs, attrMarks: true } : s.ui.prefs;
+    const pos = layoutEntities(entities, rels, fkAttrIds(m), display, style);
     for (const e of entities) sub.positions[e.id] = pos[e.id];
   });
   requestFit();

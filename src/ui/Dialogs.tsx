@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import type {
   Cardinality, Domain, Id, ModelKind, NamingStandards, Notation, Platform, RefAction, RelType,
 } from '../core/types';
-import { CARDINALITIES, KIND_LABEL, PLATFORM_LABEL, PLATFORMS, REF_ACTIONS } from '../core/types';
+import { CARDINALITIES, KIND_LABEL, NOTATIONS, PLATFORM_LABEL, PLATFORMS, REF_ACTIONS } from '../core/types';
+import type { SubtypeStrategy } from '../core/subtypes';
 import { applyOps, compareModels, describeOp, opsToSql } from '../core/compare';
 import { formatType, LOGICAL_TYPES } from '../core/datatypes';
 import { DEFAULT_DDL, generateDDL, type DdlOptions } from '../core/ddl';
@@ -14,7 +15,7 @@ import { applyNaming } from '../core/naming';
 import { deriveModel } from '../core/physical';
 import { detectPlatform, importSql, type ImportResult } from '../core/sqlimport';
 import { uid, uniqueName } from '../core/util';
-import { applyFixes, validateModel } from '../core/validate';
+import { applyFixes, validateModel, type Severity } from '../core/validate';
 import {
   activeModel, activeSubmodel, centerOn, getState, requestFit, selectModel, setUI, toast, updateDoc, updateModel,
   useStore,
@@ -139,12 +140,14 @@ export function DeriveDialog() {
   const [kind, setKind] = useState<ModelKind>(src.kind === 'conceptual' ? 'logical' : 'physical');
   const [platform, setPlatform] = useState<Platform>(src.platform ?? 'sqlserver');
   const [name, setName] = useState('');
+  const [subtypes, setSubtypes] = useState<SubtypeStrategy>('tables');
   const defaultName = kind === 'physical' ? `Physical - ${PLATFORM_LABEL[platform]}` : KIND_LABEL[kind];
   const run = () => {
-    const target = deriveModel(doc, src, kind, kind === 'physical' ? platform : undefined, uniqueName(name.trim() || defaultName, doc.models.map((m) => m.name), ' '));
+    const notes: string[] = [];
+    const target = deriveModel(doc, src, kind, kind === 'physical' ? platform : undefined, uniqueName(name.trim() || defaultName, doc.models.map((m) => m.name), ' '), { subtypes, notes });
     updateDoc((d) => void d.models.push(target), { dialog: null });
     selectModel(target.id);
-    toast(`Generated ${target.entities.length} ${kind === 'physical' ? 'tables' : 'entities'} from ${src.name}`);
+    toast(`Generated ${target.entities.length} ${kind === 'physical' ? 'tables' : 'entities'} from ${src.name}${notes.length ? `. ${notes.join(' ')}` : ''}`);
   };
   return (
     <Modal title="Generate Model" width={560} footer={<><button onClick={closeDialog}>Cancel</button><button className="primary" onClick={run} data-testid="derive-ok">Generate</button></>}>
@@ -159,6 +162,15 @@ export function DeriveDialog() {
         {kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
       </div>
       <Field label="Model name" wide><input value={name} placeholder={defaultName} maxLength={255} onChange={(e) => setName(e.target.value)} /></Field>
+      {kind === 'physical' && (src.clusters?.length ?? 0) > 0 && (
+        <Field label="Supertype / subtype clusters become" wide>
+          <select value={subtypes} onChange={(e) => setSubtypes(e.target.value as SubtypeStrategy)} data-testid="subtype-strategy">
+            <option value="tables">One table per entity (subtypes reference the supertype one-to-one)</option>
+            <option value="rollup">Roll up: one table per cluster, subtype columns nullable, discriminator column</option>
+            <option value="rolldown">Roll down: one table per subtype, supertype columns copied into each</option>
+          </select>
+        </Field>
+      )}
       {src.kind !== 'physical' && kind === 'physical' && (
         <p className="muted">Names follow the naming standards (Tools &gt; Naming Standards), data types are mapped to the platform, and many-to-many relationships become associative tables. Generated objects stay linked to their logical source for Compare.</p>
       )}
@@ -224,8 +236,7 @@ export function ModelDialog({ id }: { id: Id }) {
       <div className="row">
         <Field label="Notation">
           <select value={notation} onChange={(e) => setNotation(e.target.value as Notation)} data-testid="notation">
-            <option value="ie">IE (crow's foot)</option>
-            <option value="idef1x">IDEF1X</option>
+            {NOTATIONS.map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
           </select>
         </Field>
         {model.kind === 'physical' && <Field label="Database platform"><PlatformSelect value={platform} onChange={setPlatform} /></Field>}
@@ -414,7 +425,7 @@ export function CompareDialog() {
             {!ops.length && <p className="muted pad">The models match.</p>}
           </div>
           <div className="row end">
-            <span className="muted grow">Views and check constraints are not compared.</span>
+            <span className="grow" />
             <button disabled={!chosen.length || target?.kind !== 'physical'} onClick={() => setShowSql((v) => !v)} title={target?.kind !== 'physical' ? 'The target must be a physical model' : ''} data-testid="cmp-sql">
               {showSql ? 'Hide' : 'Show'} ALTER script
             </button>
@@ -431,8 +442,16 @@ export function CompareDialog() {
 
 export function ValidateDialog() {
   const model = useStore((s) => activeModel(s));
+  const rules = useStore((s) => s.doc.rules);
   const [showInfo, setShowInfo] = useState(false);
-  const issues = useMemo(() => validateModel(model), [model]);
+  const issues = useMemo(() => validateModel(model, rules), [model, rules]);
+  const setRule = (rule: string, level: Severity | 'off' | '') =>
+    updateDoc((d) => {
+      const next = { ...(d.rules ?? {}) };
+      if (level === '') delete next[rule];
+      else next[rule] = level;
+      d.rules = Object.keys(next).length ? next : undefined;
+    });
   const count = (sev: string) => issues.filter((i) => i.severity === sev).length;
   const shown = issues.filter((i) => showInfo || i.severity !== 'info');
   const fixable = issues.filter((i) => i.fix);
@@ -464,10 +483,23 @@ export function ValidateDialog() {
         {shown.map((i, n) => (
           <li key={n} className={i.severity}>
             <button className="link" onClick={() => go(i.entityId, i.relId)}>{i.message}</button>
+            <select className="rule-level" aria-label="Treat this rule as" title="Change how this rule is treated in this document" value={rules?.[i.rule] ?? ''} onChange={(e) => setRule(i.rule, e.target.value as Severity | 'off' | '')}>
+              <option value="">default</option><option value="error">error</option><option value="warning">warning</option><option value="info">note</option><option value="off">off</option>
+            </select>
           </li>
         ))}
         {!shown.length && <li className="ok">No problems found.</li>}
       </ul>
+      {rules && (
+        <details data-testid="rule-overrides">
+          <summary>{Object.keys(rules).length} rule(s) customised in this document</summary>
+          <ul className="lineage">
+            {Object.entries(rules).map(([rule, level]) => (
+              <li key={rule}><span className="via">{level}</span>{rule} <button className="link" onClick={() => setRule(rule, '')}>reset</button></li>
+            ))}
+          </ul>
+        </details>
+      )}
     </Modal>
   );
 }
@@ -557,6 +589,12 @@ export function NamingDialog() {
           </select>
         </Field>
         <Field label="Max length (0 = none)"><NumInput value={ns.maxLength} min={0} onChange={(v) => setNs({ ...ns, maxLength: Math.max(0, v ?? 0) })} /></Field>
+        <Field label="Table prefix"><input value={ns.tablePrefix ?? ''} maxLength={30} placeholder="e.g. T_" onChange={(e) => setNs({ ...ns, tablePrefix: e.target.value.replace(/[^A-Za-z0-9_]/g, '') || undefined })} data-testid="table-prefix" /></Field>
+      </div>
+      <div className="row">
+        <Field label="Primary key name" wide><input className="mono" value={ns.pkTemplate ?? ''} maxLength={100} placeholder="PK_{table}" onChange={(e) => setNs({ ...ns, pkTemplate: e.target.value.replace(/[^A-Za-z0-9_{}]/g, '') || undefined })} /></Field>
+        <Field label="Foreign key name" wide><input className="mono" value={ns.fkTemplate ?? ''} maxLength={100} placeholder="FK_{child}_{parent}" data-testid="fk-template" onChange={(e) => setNs({ ...ns, fkTemplate: e.target.value.replace(/[^A-Za-z0-9_{}]/g, '') || undefined })} /></Field>
+        <Field label="Index name" wide><input className="mono" value={ns.ixTemplate ?? ''} maxLength={100} placeholder="IX_{table}_{columns}" onChange={(e) => setNs({ ...ns, ixTemplate: e.target.value.replace(/[^A-Za-z0-9_{}]/g, '') || undefined })} /></Field>
       </div>
       <Field label="Abbreviations (one per line: Word=ABBR)" wide>
         <textarea className="mono" rows={8} value={abbr} onChange={(e) => setAbbr(e.target.value)} spellCheck={false} />
@@ -683,7 +721,8 @@ const SHORTCUTS: [string, string][] = [
   ['Space + drag, middle mouse', 'Pan'],
   ['Ctrl + wheel', 'Zoom at the cursor (plain wheel scrolls)'],
   ['Ctrl+0', 'Fit the diagram to the window'],
-  ['E, R, I, O, M, V', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, View'],
+  ['E, R, I, O, M, S, V', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, Subtype, View'],
+  ['F4, F7', 'Lineage and impact of the selected entity; validate the model'],
   ['Shift + click with a tool', 'Keep the tool active for the next object'],
   ['Delete', 'Delete the selection (in a submodel: remove from the submodel; Shift+Delete deletes from the model)'],
   ['Ctrl+Z / Ctrl+Y', 'Undo / redo (200 steps)'],

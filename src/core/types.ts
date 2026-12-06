@@ -1,5 +1,5 @@
 export type Id = string;
-export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake';
+export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake' | 'bigquery' | 'redshift' | 'databricks' | 'synapse';
 export type ModelKind = 'conceptual' | 'logical' | 'physical';
 export const KIND_LABEL: Record<ModelKind, string> = { conceptual: 'Conceptual', logical: 'Logical', physical: 'Physical' };
 
@@ -15,19 +15,29 @@ export const ENTITY_ROLES: { role: EntityRole; label: string; badge: string; gro
   { role: 'reference', label: 'Reference', badge: 'R', group: 'Other' },
   { role: 'staging', label: 'Staging', badge: 'T', group: 'Other' },
 ];
-export type Notation = 'ie' | 'idef1x';
+export type Notation = 'ie' | 'idef1x' | 'barker' | 'uml';
+export const NOTATIONS: { id: Notation; label: string }[] = [
+  { id: 'ie', label: "IE (crow's foot)" },
+  { id: 'idef1x', label: 'IDEF1X' },
+  { id: 'barker', label: 'Barker' },
+  { id: 'uml', label: 'UML class style' },
+];
 export type RelType = 'identifying' | 'non-identifying' | 'many-to-many';
 /** Cardinality on the child end of a relationship. */
 export type Cardinality = 'zero-or-more' | 'one-or-more' | 'zero-or-one' | 'exactly-one';
 export type RefAction = 'NO ACTION' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT';
 
-export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake'];
+export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake', 'bigquery', 'redshift', 'databricks', 'synapse'];
 export const PLATFORM_LABEL: Record<Platform, string> = {
   sqlserver: 'Microsoft SQL Server',
   postgres: 'PostgreSQL',
   mysql: 'MySQL',
   oracle: 'Oracle',
   snowflake: 'Snowflake',
+  bigquery: 'Google BigQuery',
+  redshift: 'Amazon Redshift',
+  databricks: 'Databricks (Delta Lake)',
+  synapse: 'Azure Synapse (dedicated SQL pool)',
 };
 export const REF_ACTIONS: RefAction[] = ['NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT', 'RESTRICT'];
 export const CARDINALITIES: Cardinality[] = ['zero-or-more', 'one-or-more', 'zero-or-one', 'exactly-one'];
@@ -88,6 +98,8 @@ export interface Entity {
   /** Accountable business owner and day-to-day data steward. */
   owner?: string;
   steward?: string;
+  /** Physical only: text placed after the column list (partitioning, clustering, tablespace...). */
+  storage?: string;
 }
 
 export interface FkPair {
@@ -115,6 +127,31 @@ export interface Relationship {
   pairs: FkPair[];
   definition?: string;
   sourceId?: Id;
+  /** Set when this relationship is a supertype -> subtype link of a subtype cluster. */
+  clusterId?: Id;
+}
+
+/** Supertype/subtype (generalization) cluster. Its members are the relationships carrying its id. */
+export interface SubtypeCluster {
+  id: Id;
+  supertypeId: Id;
+  /** Complete: every supertype instance is one of the subtypes. */
+  complete: boolean;
+  /** Exclusive: an instance is at most one subtype. Inclusive otherwise. */
+  exclusive: boolean;
+  /** Supertype attribute that tells the subtypes apart. */
+  discriminatorAttrId?: Id;
+}
+
+export type SchemaObjectKind = 'schema' | 'sequence' | 'materialized view' | 'function' | 'procedure' | 'trigger' | 'synonym' | 'grant' | 'other';
+export const SCHEMA_OBJECT_KINDS: SchemaObjectKind[] = ['schema', 'sequence', 'materialized view', 'function', 'procedure', 'trigger', 'synonym', 'grant', 'other'];
+
+/** A database object kept as its own SQL statement (sequence, trigger, procedure...). */
+export interface SchemaObject {
+  id: Id;
+  kind: SchemaObjectKind;
+  name: string;
+  sql: string;
 }
 
 export interface Point {
@@ -147,6 +184,8 @@ export interface DataModel {
   /** Set on a baseline: the model it is a frozen snapshot of, and when it was taken. */
   baselineOf?: Id;
   baselineAt?: string;
+  clusters?: SubtypeCluster[];
+  objects?: SchemaObject[];
 }
 
 /** Business glossary term. */
@@ -199,6 +238,12 @@ export interface NamingStandards {
   /** 0 = unlimited. */
   maxLength: number;
   abbreviations: { word: string; abbr: string }[];
+  /** Added in front of every generated table name. */
+  tablePrefix?: string;
+  /** Constraint name templates; placeholders {table}, {child}, {parent}, {columns}. */
+  pkTemplate?: string;
+  fkTemplate?: string;
+  ixTemplate?: string;
 }
 
 export interface ModelDocument {
@@ -211,4 +256,6 @@ export interface ModelDocument {
   glossary: Term[];
   tags: TagDef[];
   mappings: Mapping[];
+  /** Validation rule overrides: rule id -> severity, or 'off'. */
+  rules?: Record<string, 'error' | 'warning' | 'info' | 'off'>;
 }

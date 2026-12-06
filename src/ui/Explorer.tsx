@@ -90,6 +90,11 @@ export function Explorer() {
                       ))}
                     </Section>
                   )}
+                  {m.kind === 'physical' && (
+                    <button className="tree-head" onClick={() => setUI({ dialog: { type: 'objects' } })} title="Sequences, triggers, procedures, functions, materialized views...">
+                      <span className="caret">▸</span> Schema objects <span className="muted">({m.objects?.length ?? 0})</span>
+                    </button>
+                  )}
                   <Section title="Relationships" count={rels.length} defaultOpen={false}>
                     {rels.slice(0, LIMIT).map((r) => (
                       <button

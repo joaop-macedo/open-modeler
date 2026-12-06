@@ -5,7 +5,7 @@ import { parseDocument, serializeDocument } from '../core/io';
 import { DEFAULT_DISPLAY, type DisplayOptions } from '../core/layout';
 import { createDocument, mainSubmodel } from '../core/model';
 
-export type Tool = 'select' | 'pan' | 'entity' | 'view' | 'rel-identifying' | 'rel-mandatory' | 'rel-optional' | 'rel-m2m';
+export type Tool = 'select' | 'pan' | 'entity' | 'view' | 'rel-identifying' | 'rel-mandatory' | 'rel-optional' | 'rel-m2m' | 'subtype';
 
 export type Dialog =
   | { type: 'entity'; id: Id }
@@ -25,7 +25,9 @@ export type Dialog =
   | { type: 'glossary' }
   | { type: 'tags' }
   | { type: 'mappings' }
-  | { type: 'impact'; id: Id };
+  | { type: 'impact'; id: Id }
+  | { type: 'cluster'; id: Id }
+  | { type: 'objects' };
 
 export interface Prefs extends DisplayOptions {
   grid: boolean;
@@ -155,6 +157,7 @@ function reconcile(doc: ModelDocument, ui: UIState): UIState {
   let dialog = ui.dialog;
   if ((dialog?.type === 'entity' || dialog?.type === 'impact') && !entityIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'relationship' && !relIds.has(dialog.id)) dialog = null;
+  if (dialog?.type === 'cluster' && !model.clusters?.some((c) => c.id === (dialog as { id: Id }).id)) dialog = null;
   if (
     model.id === ui.modelId && sub.id === ui.submodelId && selEntities === ui.selEntities &&
     selRels === ui.selRels && relFrom === ui.relFrom && dialog === ui.dialog

@@ -1,5 +1,18 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
+// \0rolldown/runtime.js
+var __defProp = Object.defineProperty;
+var __exportAll = (all, flags) => {
+	let target = Object.setPrototypeOf({}, null);
+	for (var name in all) __defProp(target, name, {
+		get: all[name],
+		enumerable: true
+	});
+	if (!(flags & 1)) __defProp(target, Symbol.toStringTag, { value: "Module" });
+	return flags & 2 ? target : Object.preventExtensions(target);
+};
 // src/core/types.ts
 var KIND_LABEL = {
 	conceptual: "Conceptual",
@@ -56,19 +69,45 @@ var ENTITY_ROLES = [
 		group: "Other"
 	}
 ];
+var NOTATIONS = [
+	{
+		id: "ie",
+		label: "IE (crow's foot)"
+	},
+	{
+		id: "idef1x",
+		label: "IDEF1X"
+	},
+	{
+		id: "barker",
+		label: "Barker"
+	},
+	{
+		id: "uml",
+		label: "UML class style"
+	}
+];
 var PLATFORMS = [
 	"sqlserver",
 	"postgres",
 	"mysql",
 	"oracle",
-	"snowflake"
+	"snowflake",
+	"bigquery",
+	"redshift",
+	"databricks",
+	"synapse"
 ];
 var PLATFORM_LABEL = {
 	sqlserver: "Microsoft SQL Server",
 	postgres: "PostgreSQL",
 	mysql: "MySQL",
 	oracle: "Oracle",
-	snowflake: "Snowflake"
+	snowflake: "Snowflake",
+	bigquery: "Google BigQuery",
+	redshift: "Amazon Redshift",
+	databricks: "Databricks (Delta Lake)",
+	synapse: "Azure Synapse (dedicated SQL pool)"
 };
 var REF_ACTIONS = [
 	"NO ACTION",
@@ -82,6 +121,17 @@ var CARDINALITIES = [
 	"one-or-more",
 	"zero-or-one",
 	"exactly-one"
+];
+var SCHEMA_OBJECT_KINDS = [
+	"schema",
+	"sequence",
+	"materialized view",
+	"function",
+	"procedure",
+	"trigger",
+	"synonym",
+	"grant",
+	"other"
 ];
 /** Logical types and how many parameters they take (0 none, 1 length, 2 precision+scale). */
 var LOGICAL_TYPES = {
@@ -268,6 +318,138 @@ var FROM_LOGICAL = {
 		UNIQUEID: "VARCHAR(36)",
 		XML: "VARIANT",
 		JSON: "VARIANT"
+	},
+	bigquery: {
+		CHAR: "STRING(L)",
+		VARCHAR: "STRING(L?)",
+		NCHAR: "STRING(L)",
+		NVARCHAR: "STRING(L?)",
+		TEXT: "STRING",
+		NTEXT: "STRING",
+		INTEGER: "INT64",
+		SMALLINT: "INT64",
+		BIGINT: "INT64",
+		TINYINT: "INT64",
+		DECIMAL: "NUMERIC(P,S)",
+		NUMERIC: "NUMERIC(P,S)",
+		FLOAT: "FLOAT64",
+		REAL: "FLOAT64",
+		DOUBLE: "FLOAT64",
+		MONEY: "NUMERIC(19,4)",
+		BOOLEAN: "BOOL",
+		DATE: "DATE",
+		TIME: "TIME",
+		DATETIME: "DATETIME",
+		TIMESTAMP: "DATETIME",
+		TIMESTAMPTZ: "TIMESTAMP",
+		BINARY: "BYTES(L?)",
+		VARBINARY: "BYTES(L?)",
+		BLOB: "BYTES",
+		UNIQUEID: "STRING(36)",
+		XML: "STRING",
+		JSON: "JSON"
+	},
+	redshift: {
+		CHAR: "CHAR(L)",
+		VARCHAR: "VARCHAR(L)",
+		NCHAR: "CHAR(L)",
+		NVARCHAR: "VARCHAR(L)",
+		TEXT: "VARCHAR(65535)",
+		NTEXT: "VARCHAR(65535)",
+		INTEGER: "INTEGER",
+		SMALLINT: "SMALLINT",
+		BIGINT: "BIGINT",
+		TINYINT: "SMALLINT",
+		DECIMAL: "DECIMAL(P,S)",
+		NUMERIC: "DECIMAL(P,S)",
+		FLOAT: "DOUBLE PRECISION",
+		REAL: "REAL",
+		DOUBLE: "DOUBLE PRECISION",
+		MONEY: "DECIMAL(19,4)",
+		BOOLEAN: "BOOLEAN",
+		DATE: "DATE",
+		TIME: "TIME",
+		DATETIME: "TIMESTAMP",
+		TIMESTAMP: "TIMESTAMP",
+		TIMESTAMPTZ: "TIMESTAMPTZ",
+		BINARY: "VARBYTE(L)",
+		VARBINARY: "VARBYTE(L)",
+		BLOB: "VARBYTE(1024000)",
+		UNIQUEID: "CHAR(36)",
+		XML: "VARCHAR(65535)",
+		JSON: "SUPER"
+	},
+	databricks: {
+		CHAR: "CHAR(L)",
+		VARCHAR: "VARCHAR(L)",
+		NCHAR: "CHAR(L)",
+		NVARCHAR: "VARCHAR(L)",
+		TEXT: "STRING",
+		NTEXT: "STRING",
+		INTEGER: "INT",
+		SMALLINT: "SMALLINT",
+		BIGINT: "BIGINT",
+		TINYINT: "TINYINT",
+		DECIMAL: "DECIMAL(P,S)",
+		NUMERIC: "DECIMAL(P,S)",
+		FLOAT: "DOUBLE",
+		REAL: "FLOAT",
+		DOUBLE: "DOUBLE",
+		MONEY: "DECIMAL(19,4)",
+		BOOLEAN: "BOOLEAN",
+		DATE: "DATE",
+		TIME: "STRING",
+		DATETIME: "TIMESTAMP_NTZ",
+		TIMESTAMP: "TIMESTAMP_NTZ",
+		TIMESTAMPTZ: "TIMESTAMP",
+		BINARY: "BINARY",
+		VARBINARY: "BINARY",
+		BLOB: "BINARY",
+		UNIQUEID: "STRING",
+		XML: "STRING",
+		JSON: "VARIANT"
+	},
+	synapse: {
+		CHAR: "CHAR(L)",
+		VARCHAR: "VARCHAR(L)",
+		NCHAR: "NCHAR(L)",
+		NVARCHAR: "NVARCHAR(L)",
+		TEXT: "VARCHAR(8000)",
+		NTEXT: "NVARCHAR(4000)",
+		INTEGER: "INT",
+		SMALLINT: "SMALLINT",
+		BIGINT: "BIGINT",
+		TINYINT: "TINYINT",
+		DECIMAL: "DECIMAL(P,S)",
+		NUMERIC: "NUMERIC(P,S)",
+		FLOAT: "FLOAT",
+		REAL: "REAL",
+		DOUBLE: "FLOAT",
+		MONEY: "MONEY",
+		BOOLEAN: "BIT",
+		DATE: "DATE",
+		TIME: "TIME",
+		DATETIME: "DATETIME2",
+		TIMESTAMP: "DATETIME2",
+		TIMESTAMPTZ: "DATETIMEOFFSET",
+		BINARY: "BINARY(L)",
+		VARBINARY: "VARBINARY(L)",
+		BLOB: "VARBINARY(8000)",
+		UNIQUEID: "UNIQUEIDENTIFIER",
+		XML: "NVARCHAR(4000)",
+		JSON: "NVARCHAR(4000)"
+	}
+};
+/** Type names that mean something different on one platform than in the shared table below. */
+var TO_LOGICAL_OVERRIDE = {
+	bigquery: {
+		TIMESTAMP: "TIMESTAMPTZ",
+		BYTES: "VARBINARY",
+		BIGNUMERIC: "DECIMAL"
+	},
+	databricks: {
+		TIMESTAMP: "TIMESTAMPTZ",
+		FLOAT: "REAL"
 	}
 };
 /** Platform (or alias) type name -> logical type. Shared across platforms. */
@@ -356,7 +538,12 @@ var TO_LOGICAL = {
 	JSON: "JSON",
 	JSONB: "JSON",
 	VARIANT: "JSON",
-	OBJECT: "JSON"
+	OBJECT: "JSON",
+	INT64: "BIGINT",
+	FLOAT64: "DOUBLE",
+	BYTES: "VARBINARY",
+	VARBYTE: "VARBINARY",
+	SUPER: "JSON"
 };
 var ORACLE_INT = {
 	1: "BOOLEAN",
@@ -422,7 +609,11 @@ function toLogicalType(t, platform) {
 	}
 	if (platform === "mysql" && base === "TINYINT" && t.length === 1) return { dataType: "BOOLEAN" };
 	if (platform === "oracle" && base === "NUMBER" && t.length !== void 0 && !t.scale && ORACLE_INT[t.length]) return { dataType: ORACLE_INT[t.length] };
-	const logical = TO_LOGICAL[base];
+	if (base === "STRING" && t.length !== void 0 && t.length !== -1) return {
+		dataType: "VARCHAR",
+		length: t.length
+	};
+	const logical = TO_LOGICAL_OVERRIDE[platform]?.[base] ?? TO_LOGICAL[base];
 	if (!logical) return {
 		dataType: t.dataType,
 		length: t.length,
@@ -545,42 +736,133 @@ var RESERVED = /* @__PURE__ */ new Set([
 	"WITH"
 ]);
 var isReserved = (name) => RESERVED.has(name.toUpperCase());
+var named = (suffix = "") => (name, cols) => `CONSTRAINT ${name} PRIMARY KEY (${cols})${suffix}`;
+var BASE = {
+	quote: "double",
+	identity: "GENERATED BY DEFAULT AS IDENTITY",
+	nullKeyword: true,
+	pk: named(),
+	fk: "enforced",
+	fkSuffix: "",
+	fkActions: true,
+	indexes: "full",
+	uniqueConstraint: "",
+	checks: "inline",
+	comments: "on",
+	batch: false,
+	nameLimit: 128
+};
+var DIALECT = {
+	sqlserver: {
+		...BASE,
+		quote: "bracket",
+		identity: "IDENTITY(1,1)",
+		comments: "extended",
+		batch: true
+	},
+	postgres: {
+		...BASE,
+		nameLimit: 63
+	},
+	mysql: {
+		...BASE,
+		quote: "backtick",
+		identity: "AUTO_INCREMENT",
+		comments: "inline",
+		nameLimit: 64
+	},
+	oracle: { ...BASE },
+	snowflake: {
+		...BASE,
+		identity: "AUTOINCREMENT",
+		indexes: "none",
+		checks: "none",
+		nameLimit: 255
+	},
+	bigquery: {
+		...BASE,
+		quote: "backtick",
+		identity: null,
+		nullKeyword: false,
+		pk: (_n, cols) => `PRIMARY KEY (${cols}) NOT ENFORCED`,
+		fk: "declared",
+		fkSuffix: " NOT ENFORCED",
+		fkActions: false,
+		indexes: "none",
+		uniqueConstraint: null,
+		checks: "none",
+		comments: "options",
+		nameLimit: 300
+	},
+	redshift: {
+		...BASE,
+		identity: "IDENTITY(1,1)",
+		fk: "declared",
+		fkActions: false,
+		indexes: "none",
+		checks: "none",
+		nameLimit: 127
+	},
+	databricks: {
+		...BASE,
+		quote: "backtick",
+		nullKeyword: false,
+		fk: "declared",
+		fkActions: false,
+		indexes: "none",
+		uniqueConstraint: null,
+		checks: "alter",
+		comments: "databricks",
+		nameLimit: 255
+	},
+	synapse: {
+		...BASE,
+		quote: "bracket",
+		identity: "IDENTITY(1,1)",
+		pk: (name, cols) => `CONSTRAINT ${name} PRIMARY KEY NONCLUSTERED (${cols}) NOT ENFORCED`,
+		fk: "none",
+		fkActions: false,
+		indexes: "non-unique",
+		uniqueConstraint: " NOT ENFORCED",
+		checks: "none",
+		comments: "none",
+		batch: true
+	}
+};
 /** Maximum identifier length per platform. */
-var NAME_LIMIT = {
-	sqlserver: 128,
-	postgres: 63,
-	mysql: 64,
-	oracle: 128,
-	snowflake: 255
-};
-var IDENTITY = {
-	sqlserver: "IDENTITY(1,1)",
-	postgres: "GENERATED BY DEFAULT AS IDENTITY",
-	mysql: "AUTO_INCREMENT",
-	oracle: "GENERATED BY DEFAULT AS IDENTITY",
-	snowflake: "AUTOINCREMENT"
-};
+var NAME_LIMIT = Object.fromEntries(Object.entries(DIALECT).map(([p, d]) => [p, d.nameLimit]));
+/** Platforms whose string literals use backslash escapes. */
+var BACKSLASH_STRINGS = /* @__PURE__ */ new Set([
+	"mysql",
+	"bigquery",
+	"databricks"
+]);
 /** Dialect-aware SQL text helpers. */
 var Sql = class {
 	platform;
 	quoteAll;
+	d;
 	constructor(platform, quoteAll = false) {
 		this.platform = platform;
 		this.quoteAll = quoteAll;
+		this.d = DIALECT[platform];
 	}
 	q(name) {
 		if (!this.quoteAll && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !isReserved(name)) return name;
-		if (this.platform === "sqlserver") return `[${name.replace(/]/g, "]]")}]`;
-		if (this.platform === "mysql") return "`" + name.replace(/`/g, "``") + "`";
+		if (this.d.quote === "bracket") return `[${name.replace(/]/g, "]]")}]`;
+		if (this.d.quote === "backtick") return "`" + name.replace(/`/g, this.platform === "mysql" ? "``" : "") + "`";
 		return `"${name.replace(/"/g, "\"\"")}"`;
 	}
 	qn(obj) {
 		return obj.schema ? `${this.q(obj.schema)}.${this.q(obj.name)}` : this.q(obj.name);
 	}
 	str(text) {
-		let s = text.replace(/'/g, "''");
-		if (this.platform === "mysql") s = s.replace(/\\/g, "\\\\");
-		return (this.platform === "sqlserver" ? "N'" : "'") + s + "'";
+		let s;
+		if (BACKSLASH_STRINGS.has(this.platform)) {
+			s = text.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n");
+			s = this.platform === "mysql" ? s.replace(/'/g, "''") : s.replace(/'/g, "\\'");
+		} else s = text.replace(/'/g, "''");
+		return (this.platform === "sqlserver" || this.platform === "synapse" ? "N'" : "'") + s + "'";
 	}
 	cols(names) {
 		return names.map((n) => this.q(n)).join(", ");
@@ -597,7 +879,7 @@ var Script = class {
 		this.parts.push(text.split("\n").map((l) => `-- ${l}`).join("\n"));
 	}
 	add(stmt) {
-		this.parts.push(this.platform === "sqlserver" ? `${stmt};\nGO` : `${stmt};`);
+		this.parts.push(DIALECT[this.platform].batch ? `${stmt};\nGO` : `${stmt};`);
 	}
 	/** Adds text exactly as given (deployment hooks). */
 	raw(text) {
@@ -611,23 +893,35 @@ var Script = class {
 	}
 };
 function columnDef(sql, a, comments = true) {
-	const p = sql.platform;
+	const d = sql.d;
+	const identity = !!a.identity && d.identity !== null;
 	const parts = [sql.q(a.name), formatType(a)];
-	if (a.identity && p !== "mysql") parts.push(IDENTITY[p]);
-	if (a.defaultValue && !a.identity) parts.push(`DEFAULT ${a.defaultValue}`);
-	parts.push(a.nullable && !a.identity ? "NULL" : "NOT NULL");
-	if (a.identity && p === "mysql") parts.push(IDENTITY.mysql);
-	if (p === "mysql" && comments && a.definition) parts.push(`COMMENT ${sql.str(a.definition)}`);
+	if (identity && sql.platform !== "mysql") parts.push(d.identity);
+	if (a.defaultValue && !identity) parts.push(`DEFAULT ${a.defaultValue}`);
+	if (!a.nullable || identity) parts.push("NOT NULL");
+	else if (d.nullKeyword) parts.push("NULL");
+	if (identity && sql.platform === "mysql") parts.push(d.identity);
+	if (comments && a.definition) {
+		if (d.comments === "inline" || d.comments === "databricks") parts.push(`COMMENT ${sql.str(a.definition)}`);
+		else if (d.comments === "options") parts.push(`OPTIONS(description=${sql.str(a.definition)})`);
+	}
 	return parts.join(" ");
 }
 var pkName = (e) => e.pkName || `PK_${e.name}`;
 function createTable(sql, e, comments = true) {
+	const d = sql.d;
 	const lines = e.attributes.map((a) => "    " + columnDef(sql, a, comments));
 	const pk = e.attributes.filter((a) => a.isPK);
-	if (pk.length) lines.push(`    CONSTRAINT ${sql.q(pkName(e))} PRIMARY KEY (${sql.cols(pk.map((a) => a.name))})`);
-	if (sql.platform !== "snowflake") for (const c of e.checks ?? []) lines.push(`    CONSTRAINT ${sql.q(c.name)} CHECK (${c.expression})`);
+	if (pk.length) lines.push("    " + d.pk(sql.q(pkName(e)), sql.cols(pk.map((a) => a.name))));
+	if (d.checks === "inline") for (const c of e.checks ?? []) lines.push(`    CONSTRAINT ${sql.q(c.name)} CHECK (${c.expression})`);
 	let stmt = `CREATE TABLE ${sql.qn(e)} (\n${lines.join(",\n")}\n)`;
-	if (sql.platform === "mysql" && comments && e.definition) stmt += ` COMMENT=${sql.str(e.definition)}`;
+	if (e.storage?.trim()) stmt += `\n${e.storage.trim()}`;
+	if (comments && e.definition) {
+		if (sql.platform === "mysql") stmt += ` COMMENT=${sql.str(e.definition)}`;
+		else if (d.comments === "databricks") stmt += `\nCOMMENT ${sql.str(e.definition)}`;
+		else if (d.comments === "options") stmt += `\nOPTIONS(description=${sql.str(e.definition)})`;
+	}
+	if (sql.platform === "databricks" && e.attributes.some((a) => a.defaultValue && !a.identity)) stmt += `\nTBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')`;
 	return stmt;
 }
 function fkInfo(model, r) {
@@ -661,14 +955,17 @@ function fkInfo(model, r) {
 		onUpdate: r.onUpdate
 	};
 }
-function refAction(p, event, action) {
-	if (action === "NO ACTION") return "";
+function refAction(sql, event, action) {
+	const p = sql.platform;
+	if (action === "NO ACTION" || !sql.d.fkActions) return "";
 	if (p === "oracle" && (event === "UPDATE" || action !== "CASCADE" && action !== "SET NULL")) return "";
 	if (p === "sqlserver" && action === "RESTRICT") return "";
 	return ` ON ${event} ${action}`;
 }
+/** Returns the statement, or null when the platform has no foreign keys. */
 function addFkSql(sql, fk) {
-	return `ALTER TABLE ${sql.qn(fk.child)} ADD CONSTRAINT ${sql.q(fk.name)} FOREIGN KEY (${sql.cols(fk.childCols)}) REFERENCES ${sql.qn(fk.parent)} (${sql.cols(fk.parentCols)})` + refAction(sql.platform, "DELETE", fk.onDelete) + refAction(sql.platform, "UPDATE", fk.onUpdate);
+	if (sql.d.fk === "none") return null;
+	return `ALTER TABLE ${sql.qn(fk.child)} ADD CONSTRAINT ${sql.q(fk.name)} FOREIGN KEY (${sql.cols(fk.childCols)}) REFERENCES ${sql.qn(fk.parent)} (${sql.cols(fk.parentCols)})` + refAction(sql, "DELETE", fk.onDelete) + refAction(sql, "UPDATE", fk.onUpdate) + sql.d.fkSuffix;
 }
 function indexInfo(e, ix) {
 	const cols = ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name).filter((n) => !!n);
@@ -681,34 +978,52 @@ function indexInfo(e, ix) {
 /** Returns the statement, or null when the platform cannot create this index. */
 function createIndexSql(sql, table, ix) {
 	if (!ix.cols.length) return null;
-	if (sql.platform === "snowflake") return ix.unique ? `ALTER TABLE ${sql.qn(table)} ADD CONSTRAINT ${sql.q(ix.name)} UNIQUE (${sql.cols(ix.cols)})` : null;
-	return `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)} (${sql.cols(ix.cols)})`;
+	const d = sql.d;
+	if (d.indexes === "full" || d.indexes === "non-unique" && !ix.unique) return `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)} (${sql.cols(ix.cols)})`;
+	if (ix.unique && d.uniqueConstraint !== null) return `ALTER TABLE ${sql.qn(table)} ADD CONSTRAINT ${sql.q(ix.name)} UNIQUE (${sql.cols(ix.cols)})${d.uniqueConstraint}`;
+	return null;
+}
+/** Check constraints that must be added after CREATE TABLE (Delta Lake). */
+function addCheckSql(sql, table, name, expression) {
+	if (sql.d.checks === "none") return null;
+	return `ALTER TABLE ${sql.qn(table)} ADD CONSTRAINT ${sql.q(name)} CHECK (${expression})`;
 }
 function commentStatements(sql, e) {
-	const p = sql.platform;
+	const mode = sql.d.comments;
 	const out = [];
-	if (p === "mysql") return out;
-	if (p === "sqlserver") {
-		const base = (text) => `EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = ${sql.str(text)}, @level0type = N'SCHEMA', @level0name = ${sql.str(e.schema || "dbo")}, @level1type = N'${e.kind === "view" ? "VIEW" : "TABLE"}', @level1name = ${sql.str(e.name)}`;
+	const view = e.kind === "view";
+	if (mode === "extended") {
+		const base = (text) => `EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = ${sql.str(text)}, @level0type = N'SCHEMA', @level0name = ${sql.str(e.schema || "dbo")}, @level1type = N'${view ? "VIEW" : "TABLE"}', @level1name = ${sql.str(e.name)}`;
 		if (e.definition) out.push(base(e.definition));
-		if (e.kind === "table") {
+		if (!view) {
 			for (const a of e.attributes) if (a.definition) out.push(`${base(a.definition)}, @level2type = N'COLUMN', @level2name = ${sql.str(a.name)}`);
 		}
 		return out;
 	}
-	if (e.definition) out.push(`COMMENT ON ${e.kind === "view" ? "VIEW" : "TABLE"} ${sql.qn(e)} IS ${sql.str(e.definition)}`);
-	if (e.kind === "table") {
-		for (const a of e.attributes) if (a.definition) out.push(`COMMENT ON COLUMN ${sql.qn(e)}.${sql.q(a.name)} IS ${sql.str(a.definition)}`);
+	if (mode === "on") {
+		if (e.definition) out.push(`COMMENT ON ${view ? "VIEW" : "TABLE"} ${sql.qn(e)} IS ${sql.str(e.definition)}`);
+		if (!view) {
+			for (const a of e.attributes) if (a.definition) out.push(`COMMENT ON COLUMN ${sql.qn(e)}.${sql.q(a.name)} IS ${sql.str(a.definition)}`);
+		}
 	}
 	return out;
 }
 function dropTableSql(sql, e) {
 	switch (sql.platform) {
 		case "oracle": return `DROP TABLE ${sql.qn(e)} CASCADE CONSTRAINTS`;
-		case "postgres": return `DROP TABLE IF EXISTS ${sql.qn(e)} CASCADE`;
+		case "postgres":
+		case "redshift": return `DROP TABLE IF EXISTS ${sql.qn(e)} CASCADE`;
+		case "synapse": return `IF OBJECT_ID(${sql.str(`${e.schema ? e.schema + "." : ""}${e.name}`)}, N'U') IS NOT NULL DROP TABLE ${sql.qn(e)}`;
 		default: return `DROP TABLE IF EXISTS ${sql.qn(e)}`;
 	}
 }
+function dropViewSql(sql, v) {
+	if (sql.platform === "oracle") return `DROP VIEW ${sql.qn(v)}`;
+	if (sql.platform === "synapse") return `IF OBJECT_ID(${sql.str(`${v.schema ? v.schema + "." : ""}${v.name}`)}, N'V') IS NOT NULL DROP VIEW ${sql.qn(v)}`;
+	return `DROP VIEW IF EXISTS ${sql.qn(v)}`;
+}
+var viewBody = (v) => (v.viewSql ?? "").trim().replace(/;+\s*$/, "");
+var createViewSql = (sql, v) => `CREATE VIEW ${sql.qn(v)} AS\n${viewBody(v)}`;
 /** Tables ordered so that parents come before their children (cycles are appended as-is). */
 function dependencyOrder(model, tables) {
 	const ids = new Set(tables.map((t) => t.id));
@@ -739,6 +1054,8 @@ function dependencyOrder(model, tables) {
 	for (const t of tables) if (!done.has(t.id)) order.push(t);
 	return order;
 }
+/** Schema objects created before the tables; the rest follow the views, grants last. */
+var EARLY = ["schema", "sequence"];
 /** Forward-engineers a physical model into a DDL script. */
 function generateDDL(model, options = {}, entityIds) {
 	if (model.kind !== "physical" || !model.platform) throw new Error("DDL can only be generated from a physical model. Generate a physical model first.");
@@ -748,27 +1065,38 @@ function generateDDL(model, options = {}, entityIds) {
 	};
 	const platform = model.platform;
 	const sql = new Sql(platform, opts.quoteAll);
+	const d = sql.d;
 	const script = new Script(platform);
 	const scope = entityIds ? new Set(entityIds) : null;
 	const inScope = (e) => !scope || scope.has(e.id);
 	const tables = dependencyOrder(model, model.entities.filter((e) => e.kind === "table" && inScope(e)));
 	const views = model.entities.filter((e) => e.kind === "view" && inScope(e));
+	const objects = scope ? [] : (model.objects ?? []).filter((o) => o.sql.trim());
+	const emitObject = (o) => {
+		script.comment(`${o.kind}: ${o.name}`);
+		script.add(o.sql.trim().replace(/;+\s*$/, ""));
+	};
 	script.comment(`Model: ${model.name}\nPlatform: ${platform}\nTables: ${tables.length}, views: ${views.length}`);
 	if (model.preSql?.trim()) {
 		script.comment("Pre-deployment script");
 		script.raw(model.preSql);
 	}
 	if (opts.dropFirst) {
-		for (const v of views) script.add(platform === "oracle" ? `DROP VIEW ${sql.qn(v)}` : `DROP VIEW IF EXISTS ${sql.qn(v)}`);
+		for (const v of views) script.add(dropViewSql(sql, v));
 		for (const t of [...tables].reverse()) script.add(dropTableSql(sql, t));
 	}
+	for (const o of objects) if (EARLY.includes(o.kind)) emitObject(o);
 	for (const t of tables) {
 		if (!t.attributes.length) {
 			script.comment(`Table ${t.name} has no columns and was skipped.`);
 			continue;
 		}
 		script.add(createTable(sql, t, opts.comments));
-		if (platform === "snowflake" && t.checks?.length) script.comment(`${t.checks.length} check constraint(s) on ${t.name} skipped: not supported on snowflake.`);
+		if (t.checks?.length) {
+			if (d.checks === "none") script.comment(`${t.checks.length} check constraint(s) on ${t.name} skipped: not supported on ${platform}.`);
+			if (d.checks === "alter") for (const c of t.checks) script.add(addCheckSql(sql, t, c.name, c.expression));
+		}
+		if (d.identity === null && t.attributes.some((a) => a.identity)) script.comment(`Identity on ${t.name} skipped: ${platform} has no identity columns.`);
 		if (opts.indexes) for (const ix of t.indexes) {
 			const stmt = createIndexSql(sql, t, indexInfo(t, ix));
 			if (stmt) script.add(stmt);
@@ -778,21 +1106,27 @@ function generateDDL(model, options = {}, entityIds) {
 	}
 	if (opts.foreignKeys) {
 		const tableIds = new Set(tables.filter((t) => t.attributes.length).map((t) => t.id));
+		let skipped = 0;
 		for (const r of model.relationships) {
 			if (!tableIds.has(r.childId)) continue;
 			const fk = fkInfo(model, r);
-			if (fk) script.add(addFkSql(sql, fk));
+			if (!fk) continue;
+			const stmt = addFkSql(sql, fk);
+			if (stmt) script.add(stmt);
+			else skipped++;
 		}
+		if (skipped) script.comment(`${skipped} foreign key(s) skipped: ${platform} has no foreign key constraints.`);
 	}
 	for (const v of views) {
-		const body = (v.viewSql ?? "").trim().replace(/;+\s*$/, "");
-		if (!body) {
+		if (!viewBody(v)) {
 			script.comment(`View ${v.name} has no SQL and was skipped.`);
 			continue;
 		}
-		script.add(`CREATE VIEW ${sql.qn(v)} AS\n${body}`);
+		script.add(createViewSql(sql, v));
 		if (opts.comments) for (const c of commentStatements(sql, v)) script.add(c);
 	}
+	for (const o of objects) if (!EARLY.includes(o.kind) && o.kind !== "grant") emitObject(o);
+	for (const o of objects) if (o.kind === "grant") emitObject(o);
 	if (model.postSql?.trim()) {
 		script.comment("Post-deployment script");
 		script.raw(model.postSql);
@@ -821,7 +1155,38 @@ function escapeHtml(s) {
 	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 var lc = (s) => s.toLowerCase();
+/** Deep copy of plain JSON data. Also works on frozen objects and immer drafts. */
+function clone(value) {
+	return JSON.parse(JSON.stringify(value));
+}
 // src/core/model.ts
+var model_exports = /* @__PURE__ */ __exportAll({
+	DEFAULT_NAMING: () => DEFAULT_NAMING,
+	addEntity: () => addEntity,
+	addRelationship: () => addRelationship,
+	addSubmodel: () => addSubmodel,
+	applyDomains: () => applyDomains,
+	convertModelPlatform: () => convertModelPlatform,
+	createBaseline: () => createBaseline,
+	createDocument: () => createDocument,
+	createModel: () => createModel,
+	defaultDomains: () => defaultDomains,
+	defaultTags: () => defaultTags,
+	deleteEntities: () => deleteEntities,
+	deleteRelationship: () => deleteRelationship,
+	dependentEntityIds: () => dependentEntityIds,
+	duplicateEntities: () => duplicateEntities,
+	findEntity: () => findEntity,
+	fkAttrIds: () => fkAttrIds,
+	mainSubmodel: () => mainSubmodel,
+	newAttribute: () => newAttribute,
+	replaceEntity: () => replaceEntity,
+	setSubmodelEntities: () => setSubmodelEntities,
+	submodelEntities: () => submodelEntities,
+	syncForeignKeys: () => syncForeignKeys,
+	updateRelationship: () => updateRelationship,
+	wouldCycle: () => wouldCycle
+});
 var DEFAULT_NAMING = {
 	case: "upper",
 	separator: "_",
@@ -934,6 +1299,16 @@ function defaultTags() {
 		}
 	];
 }
+/** Frozen copy of a model. Object ids are kept so Compare can track renames against it. */
+function createBaseline(model, label, at) {
+	const copy = clone(model);
+	copy.id = uid();
+	copy.name = label;
+	copy.baselineOf = model.baselineOf ?? model.id;
+	copy.baselineAt = at;
+	for (const s of copy.submodels) s.id = uid();
+	return copy;
+}
 function createModel(kind, name, platform) {
 	return {
 		id: uid(),
@@ -969,11 +1344,64 @@ function createDocument(name = "Untitled") {
 	};
 }
 var mainSubmodel = (model) => model.submodels.find((s) => s.isMain) ?? model.submodels[0];
+var findEntity = (model, id) => model.entities.find((e) => e.id === id);
+function submodelEntities(model, sub) {
+	if (sub.isMain) return model.entities;
+	const ids = new Set(sub.entityIds);
+	return model.entities.filter((e) => ids.has(e.id));
+}
 /** Ids of every attribute that is the child side of a relationship (foreign key columns). */
 function fkAttrIds(model) {
 	const out = /* @__PURE__ */ new Set();
 	for (const r of model.relationships) for (const p of r.pairs) out.add(p.childAttrId);
 	return out;
+}
+/** Ids of entities that are the child of an identifying relationship (dependent entities). */
+function dependentEntityIds(model) {
+	const out = /* @__PURE__ */ new Set();
+	for (const r of model.relationships) if (r.type === "identifying") out.add(r.childId);
+	return out;
+}
+function newAttribute(entity, model, patch = {}) {
+	const base = model.kind === "physical" ? "column" : "Attribute";
+	const type = convertType({
+		dataType: "VARCHAR",
+		length: 50
+	}, void 0, model.platform);
+	return {
+		id: uid(),
+		name: uniqueName(base, entity.attributes.map((a) => a.name), model.kind === "physical" ? "_" : " "),
+		dataType: type.dataType,
+		length: type.length,
+		scale: type.scale,
+		nullable: true,
+		isPK: false,
+		...patch
+	};
+}
+function addEntity(model, submodelId, pos, kind = "table", name) {
+	const base = name ?? (kind === "view" ? "View" : model.kind === "physical" ? "Table" : "Entity");
+	const entity = {
+		id: uid(),
+		kind,
+		name: name ? uniqueName(base, model.entities.map((e) => e.name), "_") : numberedName(base, model.entities.map((e) => e.name)),
+		attributes: [],
+		indexes: []
+	};
+	if (kind === "view") entity.viewSql = "SELECT 1 AS placeholder";
+	model.entities.push(entity);
+	const main = mainSubmodel(model);
+	main.positions[entity.id] = { ...pos };
+	const sub = model.submodels.find((s) => s.id === submodelId);
+	if (sub && !sub.isMain) {
+		sub.entityIds.push(entity.id);
+		sub.positions[entity.id] = { ...pos };
+	}
+	return entity;
+}
+function numberedName(base, existing) {
+	const taken = new Set(existing.map((n) => n.toLowerCase()));
+	for (let i = 1;; i++) if (!taken.has(`${base}${i}`.toLowerCase())) return `${base}${i}`;
 }
 /** Follows foreign key pairs upward to the attribute a (possibly migrated) attribute originates from. */
 function rootAttr(model, entityId, attrId) {
@@ -1030,6 +1458,18 @@ function wouldCycle(model, parentId, childId, ignoreRelId) {
 function syncForeignKeys(model) {
 	const ents = new Map(model.entities.map((e) => [e.id, e]));
 	if (model.relationships.some((r) => !ents.has(r.parentId) || !ents.has(r.childId))) model.relationships = model.relationships.filter((r) => ents.has(r.parentId) && ents.has(r.childId));
+	if (model.clusters) {
+		const clusters = new Map(model.clusters.map((c) => [c.id, c]));
+		for (const r of model.relationships) {
+			if (!r.clusterId) continue;
+			const c = clusters.get(r.clusterId);
+			if (!c || c.supertypeId !== r.parentId || r.type !== "identifying" || model.kind === "physical") r.clusterId = void 0;
+		}
+		const used = new Set(model.relationships.map((r) => r.clusterId));
+		if (model.clusters.some((c) => !ents.has(c.supertypeId) || !used.has(c.id))) model.clusters = model.clusters.filter((c) => ents.has(c.supertypeId) && used.has(c.id));
+		for (const c of model.clusters) if (c.discriminatorAttrId && !ents.get(c.supertypeId).attributes.some((a) => a.id === c.discriminatorAttrId)) c.discriminatorAttrId = void 0;
+		if (!model.clusters.length) model.clusters = void 0;
+	}
 	const maxPass = model.entities.length + 3;
 	for (let pass = 0; pass < maxPass; pass++) {
 		let changed = false;
@@ -1127,10 +1567,238 @@ function syncForeignKeys(model) {
 		}
 	}
 }
+function addRelationship(model, parentId, childId, type, optional = false) {
+	const parent = findEntity(model, parentId);
+	const child = findEntity(model, childId);
+	if (!parent || !child) return {
+		relationship: null,
+		note: "Entity not found."
+	};
+	if (parent.kind === "view" || child.kind === "view") return {
+		relationship: null,
+		note: "Views cannot take part in relationships."
+	};
+	let note;
+	if (type === "many-to-many" && model.kind === "physical") return {
+		relationship: null,
+		note: "Many-to-many relationships exist only in logical models."
+	};
+	if (type === "identifying" && wouldCycle(model, parentId, childId)) {
+		type = "non-identifying";
+		optional = parentId === childId;
+		note = parentId === childId ? "A recursive relationship cannot be identifying; created as non-identifying optional." : "Identifying here would create a key cycle; created as non-identifying.";
+	}
+	if (parentId === childId && type === "non-identifying") optional = true;
+	const base = model.kind === "physical" ? `FK_${child.name}_${parent.name}` : `${parent.name}_${child.name}`;
+	const rel = {
+		id: uid(),
+		name: uniqueName(base, model.relationships.map((r) => r.name), "_"),
+		parentId,
+		childId,
+		type,
+		optional: type === "non-identifying" ? optional : false,
+		cardinality: "zero-or-more",
+		onDelete: "NO ACTION",
+		onUpdate: "NO ACTION",
+		pairs: []
+	};
+	model.relationships.push(rel);
+	syncForeignKeys(model);
+	if (type !== "many-to-many" && !parent.attributes.some((a) => a.isPK)) note = `${parent.name} has no primary key yet; foreign keys appear once it has one.`;
+	return {
+		relationship: model.relationships.find((r) => r.id === rel.id) ?? rel,
+		note
+	};
+}
+function deleteRelationship(model, relId) {
+	const i = model.relationships.findIndex((r) => r.id === relId);
+	if (i < 0) return;
+	const r = model.relationships[i];
+	const pairs = r.pairs.map((p) => ({ ...p }));
+	const childId = r.childId;
+	model.relationships.splice(i, 1);
+	const child = findEntity(model, childId);
+	if (child) {
+		for (const p of pairs) if (p.migrated && pairUsers(model, childId, p.childAttrId).length === 0) removeAttr(child, p.childAttrId);
+	}
+	syncForeignKeys(model);
+}
+/** Returns an explanatory note when the requested type could not be applied. */
+function updateRelationship(model, relId, patch) {
+	const r = model.relationships.find((x) => x.id === relId);
+	if (!r) return void 0;
+	let note;
+	const { type, ...rest } = patch;
+	Object.assign(r, rest);
+	if (type && type !== r.type) {
+		if (type === "identifying" && wouldCycle(model, r.parentId, r.childId, r.id)) note = "Identifying would create a key cycle; type left unchanged.";
+		else if (type === "many-to-many" && model.kind === "physical") note = "Many-to-many relationships exist only in logical models.";
+		else {
+			if (r.type === "identifying") {
+				const child = findEntity(model, r.childId);
+				for (const p of r.pairs) {
+					const others = pairUsers(model, r.childId, p.childAttrId, r.id).some((u) => u.type === "identifying");
+					const a = child?.attributes.find((x) => x.id === p.childAttrId);
+					if (a && p.migrated && !others) a.isPK = false;
+				}
+			}
+			r.type = type;
+		}
+	}
+	if (r.type !== "non-identifying") r.optional = false;
+	if (r.parentId === r.childId && r.type === "non-identifying") r.optional = true;
+	syncForeignKeys(model);
+	return note;
+}
+function deleteEntities(model, ids) {
+	const kill = new Set(ids);
+	for (const r of model.relationships.filter((x) => kill.has(x.parentId) || kill.has(x.childId))) deleteRelationship(model, r.id);
+	model.entities = model.entities.filter((e) => !kill.has(e.id));
+	for (const s of model.submodels) {
+		s.entityIds = s.entityIds.filter((id) => !kill.has(id));
+		for (const id of ids) delete s.positions[id];
+	}
+	syncForeignKeys(model);
+}
+/** Replaces an entity with an edited copy (same id) and re-syncs keys. */
+function replaceEntity(model, updated) {
+	const i = model.entities.findIndex((e) => e.id === updated.id);
+	if (i < 0) return;
+	const before = model.entities[i];
+	const oldNames = new Map(before.attributes.map((a) => [a.id, a.name]));
+	const others = model.entities.filter((e) => e.id !== updated.id).map((e) => e.name);
+	const next = {
+		...clone(updated),
+		name: uniqueName(updated.name.trim() || before.name, others, "_")
+	};
+	model.entities[i] = next;
+	const parentAttr = (parentId, attrId) => findEntity(model, parentId)?.attributes.find((a) => a.id === attrId);
+	for (const r of model.relationships) {
+		if (r.childId !== next.id) continue;
+		for (const p of r.pairs) {
+			const a = next.attributes.find((x) => x.id === p.childAttrId);
+			if (!a) continue;
+			if (oldNames.get(a.id) !== a.name) p.roleNamed = a.name !== parentAttr(r.parentId, p.parentAttrId)?.name;
+		}
+	}
+	syncForeignKeys(model);
+}
+function duplicateEntities(model, submodelId, ids) {
+	const sub = model.submodels.find((s) => s.id === submodelId) ?? mainSubmodel(model);
+	const main = mainSubmodel(model);
+	const created = [];
+	for (const id of ids) {
+		const src = findEntity(model, id);
+		if (!src) continue;
+		const attrMap = /* @__PURE__ */ new Map();
+		const copy = {
+			...src,
+			id: uid(),
+			name: uniqueName(`${src.name}_copy`, model.entities.map((e) => e.name), "_"),
+			sourceId: void 0,
+			attributes: src.attributes.map((a) => {
+				const na = {
+					...a,
+					id: uid(),
+					sourceId: void 0
+				};
+				attrMap.set(a.id, na.id);
+				return na;
+			}),
+			indexes: src.indexes.map((ix) => ({
+				...ix,
+				id: uid(),
+				attributeIds: ix.attributeIds.map((x) => attrMap.get(x))
+			}))
+		};
+		model.entities.push(copy);
+		const p = sub.positions[id] ?? main.positions[id] ?? {
+			x: 0,
+			y: 0
+		};
+		const np = {
+			x: p.x + 30,
+			y: p.y + 30
+		};
+		main.positions[copy.id] = { ...np };
+		if (!sub.isMain) {
+			sub.entityIds.push(copy.id);
+			sub.positions[copy.id] = { ...np };
+		}
+		created.push(copy.id);
+	}
+	return created;
+}
+function addSubmodel(model, name, entityIds) {
+	const main = mainSubmodel(model);
+	const sub = {
+		id: uid(),
+		name: uniqueName(name.trim() || "Submodel", model.submodels.map((s) => s.name), " "),
+		isMain: false,
+		entityIds: [...entityIds],
+		positions: {}
+	};
+	for (const id of entityIds) sub.positions[id] = { ...main.positions[id] ?? {
+		x: 0,
+		y: 0
+	} };
+	model.submodels.push(sub);
+	return sub;
+}
+function setSubmodelEntities(model, submodelId, name, entityIds) {
+	const sub = model.submodels.find((s) => s.id === submodelId);
+	if (!sub || sub.isMain) return;
+	const main = mainSubmodel(model);
+	sub.name = name.trim() || sub.name;
+	const keep = new Set(entityIds);
+	for (const id of Object.keys(sub.positions)) if (!keep.has(id)) delete sub.positions[id];
+	for (const id of entityIds) if (!sub.positions[id]) sub.positions[id] = { ...main.positions[id] ?? {
+		x: 0,
+		y: 0
+	} };
+	sub.entityIds = [...entityIds];
+}
+/** Pushes domain settings to every attribute bound to a domain. */
+function applyDomains(doc) {
+	const byId = new Map(doc.domains.map((d) => [d.id, d]));
+	for (const model of doc.models) {
+		const fk = fkAttrIds(model);
+		for (const e of model.entities) for (const a of e.attributes) {
+			if (!a.domainId) continue;
+			const d = byId.get(a.domainId);
+			if (!d) {
+				a.domainId = void 0;
+				continue;
+			}
+			if (fk.has(a.id)) continue;
+			const t = convertType(d, void 0, model.platform);
+			a.dataType = t.dataType;
+			a.length = t.length;
+			a.scale = t.scale;
+			if (!a.isPK) a.nullable = d.nullable;
+			a.defaultValue = d.defaultValue;
+		}
+		syncForeignKeys(model);
+	}
+}
+/** Converts every column type of a physical model to another platform. */
+function convertModelPlatform(model, platform) {
+	if (model.kind !== "physical" || model.platform === platform) return;
+	for (const e of model.entities) for (const a of e.attributes) {
+		const t = convertType(a, model.platform, platform);
+		a.dataType = t.dataType;
+		a.length = t.length;
+		a.scale = t.scale;
+	}
+	model.platform = platform;
+	syncForeignKeys(model);
+}
 // src/core/compare.ts
 var PHASES = [
 	"dropFK",
+	"dropCheck",
 	"dropIndex",
+	"dropView",
 	"dropTable",
 	"renameTable",
 	"renameColumn",
@@ -1140,7 +1808,10 @@ var PHASES = [
 	"changePK",
 	"dropColumn",
 	"addIndex",
-	"addFK"
+	"addCheck",
+	"addFK",
+	"addView",
+	"replaceView"
 ];
 function sortOps(ops) {
 	return [...ops].sort((a, b) => PHASES.indexOf(a.kind) - PHASES.indexOf(b.kind));
@@ -1166,6 +1837,11 @@ function describeOp(op) {
 		case "dropIndex": return `${op.table.name}: drop index ${op.index.name} (${op.index.cols.join(", ")})`;
 		case "addFK": return `${op.fk.child.name}: add foreign key ${op.fk.name} (${op.fk.childCols.join(", ")}) -> ${op.fk.parent.name}`;
 		case "dropFK": return `${op.fk.child.name}: drop foreign key ${op.fk.name} (${op.fk.childCols.join(", ")}) -> ${op.fk.parent.name}`;
+		case "addCheck": return `${op.table.name}: add check ${op.name} (${op.expression})`;
+		case "dropCheck": return `${op.table.name}: drop check ${op.name} (${op.expression})`;
+		case "addView": return `Create view ${op.view.name}`;
+		case "replaceView": return `Replace view ${op.view.name} (SQL changed)`;
+		case "dropView": return `Drop view ${op.table.name}`;
 	}
 }
 /** Pairs objects of two lists: first by generation link (ids), then by case-insensitive name. */
@@ -1209,6 +1885,7 @@ function matchUp(src, tgt) {
 		onlyTgt: tgt.filter((t) => !used.has(t))
 	};
 }
+var squash = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
 var fkSig = (fk) => lc(`${fk.child.name}(${fk.childCols.join(",")})>${fk.parent.name}(${fk.parentCols.join(",")})`);
 var ixSig = (ix) => lc(`${ix.unique ? "u" : "i"}(${ix.cols.join(",")})`);
 /**
@@ -1382,7 +2059,41 @@ function compareModels(source, target, rename = (n) => n) {
 			table: after,
 			index: ix
 		});
+		const srcChecks = new Set((s.checks ?? []).map((c) => squash(c.expression)));
+		const tgtChecks = new Set((t.checks ?? []).map((c) => squash(c.expression)));
+		for (const c of s.checks ?? []) if (!tgtChecks.has(squash(c.expression))) ops.push({
+			kind: "addCheck",
+			table: after,
+			name: c.name,
+			expression: c.expression
+		});
+		for (const c of t.checks ?? []) if (!srcChecks.has(squash(c.expression))) ops.push({
+			kind: "dropCheck",
+			table: after,
+			name: c.name,
+			expression: c.expression
+		});
 	}
+	const views = matchUp(source.entities.filter((e) => e.kind === "view"), target.entities.filter((e) => e.kind === "view"));
+	for (const v of views.onlySrc) ops.push({
+		kind: "addView",
+		view: v
+	});
+	for (const v of views.onlyTgt) ops.push({
+		kind: "dropView",
+		table: {
+			schema: v.schema,
+			name: v.name
+		}
+	});
+	for (const [sv, tv] of views.pairs) if (squash(viewBody(sv)) !== squash(viewBody(tv))) ops.push({
+		kind: "replaceView",
+		view: {
+			...sv,
+			name: tv.name,
+			schema: tv.schema
+		}
+	});
 	const projectFk = (r) => {
 		const fk = fkInfo(source, r);
 		if (!fk) return null;
@@ -1450,31 +2161,54 @@ function alterColumnSql(sql, op, script) {
 	const type = formatType(op.to);
 	const has = (x) => op.changes.includes(x);
 	const nullSql = op.to.nullable ? "NULL" : "NOT NULL";
-	if (has("identity")) script.comment(`${op.table.name}.${op.to.name}: identity change must be applied manually (column rebuild).`);
-	if (p === "sqlserver") {
-		if (has("type") || has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${type} ${nullSql}`);
-		if (has("default")) {
-			if (op.from.defaultValue) script.comment(`${op.table.name}.${op.to.name}: drop the existing default constraint first (its name is system-generated).`);
-			if (op.to.defaultValue) script.add(`ALTER TABLE ${t} ADD DEFAULT ${op.to.defaultValue} FOR ${c}`);
+	const where = `${op.table.name}.${op.to.name}`;
+	if (has("identity")) script.comment(`${where}: identity change must be applied manually (column rebuild).`);
+	switch (p) {
+		case "sqlserver":
+		case "synapse":
+			if (has("type") || has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${type} ${nullSql}`);
+			if (has("default")) {
+				if (op.from.defaultValue) script.comment(`${where}: drop the existing default constraint first (its name is system-generated).`);
+				if (op.to.defaultValue) script.add(`ALTER TABLE ${t} ADD DEFAULT ${op.to.defaultValue} FOR ${c}`);
+			}
+			break;
+		case "postgres":
+			if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+			if (has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? "DROP" : "SET"} NOT NULL`);
+			if (has("default")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : "DROP DEFAULT"}`);
+			break;
+		case "mysql":
+			script.add(`ALTER TABLE ${t} MODIFY COLUMN ${columnDef(sql, op.to)}`);
+			break;
+		case "oracle": {
+			const parts = [c];
+			if (has("type")) parts.push(type);
+			if (has("default")) parts.push(`DEFAULT ${op.to.defaultValue ?? "NULL"}`);
+			if (has("null")) parts.push(nullSql);
+			if (parts.length > 1) script.add(`ALTER TABLE ${t} MODIFY (${parts.join(" ")})`);
+			break;
 		}
-	} else if (p === "postgres") {
-		if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
-		if (has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? "DROP" : "SET"} NOT NULL`);
-		if (has("default")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : "DROP DEFAULT"}`);
-	} else if (p === "mysql") script.add(`ALTER TABLE ${t} MODIFY COLUMN ${columnDef(sql, op.to)}`);
-	else if (p === "oracle") {
-		const parts = [c];
-		if (has("type")) parts.push(type);
-		if (has("default")) parts.push(`DEFAULT ${op.to.defaultValue ?? "NULL"}`);
-		if (has("null")) parts.push(nullSql);
-		if (parts.length > 1) script.add(`ALTER TABLE ${t} MODIFY (${parts.join(" ")})`);
-	} else {
-		if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DATA TYPE ${type}`);
-		if (has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? "DROP" : "SET"} NOT NULL`);
-		if (has("default")) {
-			if (op.to.defaultValue) script.comment(`${op.table.name}.${op.to.name}: Snowflake cannot change a column default in place (wanted: ${op.to.defaultValue}).`);
-			else script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} DROP DEFAULT`);
-		}
+		case "snowflake":
+		case "bigquery":
+			if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DATA TYPE ${type}`);
+			if (has("null")) {
+				if (p === "bigquery" && !op.to.nullable) script.comment(`${where}: BigQuery cannot make an existing column NOT NULL; recreate the table.`);
+				else script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? "DROP" : "SET"} NOT NULL`);
+			}
+			if (has("default")) {
+				if (!op.to.defaultValue) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} DROP DEFAULT`);
+				else if (p === "bigquery") script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DEFAULT ${op.to.defaultValue}`);
+				else script.comment(`${where}: Snowflake cannot change a column default in place (wanted: ${op.to.defaultValue}).`);
+			}
+			break;
+		case "redshift":
+			if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+			if (has("null") || has("default")) script.comment(`${where}: Redshift cannot change nullability or default in place; add a new column, copy, drop, rename.`);
+			break;
+		case "databricks":
+			if (has("type")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+			if (has("null")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? "DROP" : "SET"} NOT NULL`);
+			if (has("default")) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : "DROP DEFAULT"}`);
 	}
 }
 /** Renders diff operations as an ALTER script for the target platform. */
@@ -1482,22 +2216,35 @@ function opsToSql(ops, platform, quoteAll = false) {
 	const sql = new Sql(platform, quoteAll);
 	const script = new Script(platform);
 	const p = platform;
+	const d = sql.d;
+	const tsql = p === "sqlserver" || p === "synapse";
+	const dotted = (n) => `${n.schema ? n.schema + "." : ""}${n.name}`;
 	script.comment(`Alter script (${platform}), ${ops.length} change(s). Review before running.`);
 	for (const op of sortOps(ops)) switch (op.kind) {
 		case "dropFK":
-			script.add(`ALTER TABLE ${sql.qn(op.fk.child)} DROP ${p === "mysql" ? "FOREIGN KEY" : "CONSTRAINT"} ${sql.q(op.fk.name)}`);
+			if (d.fk === "none") script.comment(`Foreign key ${op.fk.name}: ${platform} has no foreign key constraints.`);
+			else script.add(`ALTER TABLE ${sql.qn(op.fk.child)} DROP ${p === "mysql" ? "FOREIGN KEY" : "CONSTRAINT"} ${sql.q(op.fk.name)}`);
+			break;
+		case "dropCheck":
+			if (d.checks === "none") script.comment(`Check ${op.name} on ${op.table.name}: ${platform} has no check constraints.`);
+			else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP ${p === "mysql" ? "CHECK" : "CONSTRAINT"} ${sql.q(op.name)}`);
 			break;
 		case "dropIndex":
-			if (p === "snowflake") {
-				if (op.index.unique) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.index.name)}`);
-			} else if (p === "sqlserver" || p === "mysql") script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
-			else script.add(`DROP INDEX ${op.table.schema ? sql.q(op.table.schema) + "." : ""}${sql.q(op.index.name)}`);
+			if (d.indexes === "full" || d.indexes === "non-unique" && !op.index.unique) {
+				if (tsql || p === "mysql") script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
+				else script.add(`DROP INDEX ${op.table.schema ? sql.q(op.table.schema) + "." : ""}${sql.q(op.index.name)}`);
+			} else if (op.index.unique && d.uniqueConstraint !== null) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.index.name)}`);
+			else script.comment(`Index ${op.index.name} on ${op.table.name}: not supported on ${platform}, nothing to drop.`);
+			break;
+		case "dropView":
+			script.add(dropViewSql(sql, op.table));
 			break;
 		case "dropTable":
 			script.add(dropTableSql(sql, op.table));
 			break;
 		case "renameTable":
-			if (p === "sqlserver") script.add(`EXEC sp_rename ${sql.str(`${op.table.schema ? op.table.schema + "." : ""}${op.table.name}`)}, ${sql.str(op.newName)}`);
+			if (p === "sqlserver") script.add(`EXEC sp_rename ${sql.str(dotted(op.table))}, ${sql.str(op.newName)}`);
+			else if (p === "synapse") script.add(`RENAME OBJECT ${sql.qn(op.table)} TO ${sql.q(op.newName)}`);
 			else if (p === "mysql") script.add(`RENAME TABLE ${sql.qn(op.table)} TO ${sql.qn({
 				schema: op.table.schema,
 				name: op.newName
@@ -1505,16 +2252,20 @@ function opsToSql(ops, platform, quoteAll = false) {
 			else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME TO ${sql.q(op.newName)}`);
 			break;
 		case "renameColumn":
-			if (p === "sqlserver") script.add(`EXEC sp_rename ${sql.str(`${op.table.schema ? op.table.schema + "." : ""}${op.table.name}.${op.column}`)}, ${sql.str(op.newName)}, N'COLUMN'`);
+			if (tsql) script.add(`EXEC sp_rename ${sql.str(`${dotted(op.table)}.${op.column}`)}, ${sql.str(op.newName)}, N'COLUMN'`);
 			else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME COLUMN ${sql.q(op.column)} TO ${sql.q(op.newName)}`);
 			break;
 		case "addTable":
-			if (op.entity.attributes.length) script.add(createTable(sql, op.entity));
-			else script.comment(`Table ${op.entity.name} has no columns and was skipped.`);
+			if (!op.entity.attributes.length) {
+				script.comment(`Table ${op.entity.name} has no columns and was skipped.`);
+				break;
+			}
+			script.add(createTable(sql, op.entity));
+			if (d.checks === "alter") for (const c of op.entity.checks ?? []) script.add(addCheckSql(sql, op.entity, c.name, c.expression));
 			break;
 		case "addColumn": {
 			const def = columnDef(sql, op.column);
-			if (p === "sqlserver") script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
+			if (tsql) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
 			else if (p === "oracle") script.add(`ALTER TABLE ${sql.qn(op.table)} ADD (${def})`);
 			else script.add(`ALTER TABLE ${sql.qn(op.table)} ADD COLUMN ${def}`);
 			break;
@@ -1524,10 +2275,16 @@ function opsToSql(ops, platform, quoteAll = false) {
 			break;
 		case "changePK":
 			if (op.from.length) {
-				if (p === "mysql" || p === "oracle" || p === "snowflake") script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
+				if ([
+					"mysql",
+					"oracle",
+					"snowflake",
+					"bigquery",
+					"databricks"
+				].includes(p)) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
 				else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.pkName)}`);
 			}
-			if (op.to.length) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD CONSTRAINT ${sql.q(`PK_${op.table.name}`)} PRIMARY KEY (${sql.cols(op.to)})`);
+			if (op.to.length) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${d.pk(sql.q(`PK_${op.table.name}`), sql.cols(op.to))}`);
 			break;
 		case "dropColumn":
 			script.add(`ALTER TABLE ${sql.qn(op.table)} DROP COLUMN ${sql.q(op.column)}`);
@@ -1538,7 +2295,24 @@ function opsToSql(ops, platform, quoteAll = false) {
 			else script.comment(`Index ${op.index.name} on ${op.table.name} skipped: not supported on ${platform}.`);
 			break;
 		}
-		case "addFK": script.add(addFkSql(sql, op.fk));
+		case "addCheck": {
+			const stmt = addCheckSql(sql, op.table, op.name, op.expression);
+			if (stmt) script.add(stmt);
+			else script.comment(`Check ${op.name} on ${op.table.name} skipped: not supported on ${platform}.`);
+			break;
+		}
+		case "addFK": {
+			const stmt = addFkSql(sql, op.fk);
+			if (stmt) script.add(stmt);
+			else script.comment(`Foreign key ${op.fk.name} skipped: ${platform} has no foreign key constraints.`);
+			break;
+		}
+		case "addView":
+			script.add(createViewSql(sql, op.view));
+			break;
+		case "replaceView":
+			script.add(dropViewSql(sql, op.view));
+			script.add(createViewSql(sql, op.view));
 	}
 	return script.toString();
 }
@@ -1859,7 +2633,8 @@ function parseEntity(v) {
 		tags: tagList(v.tags),
 		termId: optId(v.termId),
 		owner: optStr(v.owner, 255),
-		steward: optStr(v.steward, 255)
+		steward: optStr(v.steward, 255),
+		storage: optStr(v.storage, 8e3)
 	};
 }
 function parsePositions(v, entityIds) {
@@ -1920,7 +2695,29 @@ function parseModel(v) {
 			onUpdate: oneOf(raw.onUpdate, REF_ACTIONS, "NO ACTION"),
 			pairs,
 			definition: optStr(raw.definition, 1e5),
-			sourceId: optId(raw.sourceId)
+			sourceId: optId(raw.sourceId),
+			clusterId: optId(raw.clusterId)
+		});
+	}
+	const clusters = [];
+	for (const raw of arr(v.clusters, 2e4)) {
+		if (!isObj(raw) || !byId.has(str(raw.supertypeId, 64))) continue;
+		clusters.push({
+			id: id(raw.id),
+			supertypeId: str(raw.supertypeId, 64),
+			complete: bool(raw.complete),
+			exclusive: raw.exclusive !== false,
+			discriminatorAttrId: optId(raw.discriminatorAttrId)
+		});
+	}
+	const objects = [];
+	for (const raw of arr(v.objects, 2e4)) {
+		if (!isObj(raw) || typeof raw.sql !== "string") continue;
+		objects.push({
+			id: id(raw.id),
+			kind: oneOf(raw.kind, SCHEMA_OBJECT_KINDS, "other"),
+			name: str(raw.name, 255, "object"),
+			sql: raw.sql.slice(0, 1e6)
 		});
 	}
 	const submodels = [];
@@ -1953,7 +2750,7 @@ function parseModel(v) {
 		name: str(v.name, 255, "Model"),
 		kind,
 		platform: kind === "physical" ? oneOf(v.platform, PLATFORMS, "sqlserver") : void 0,
-		notation: oneOf(v.notation, ["ie", "idef1x"], "ie"),
+		notation: oneOf(v.notation, NOTATIONS.map((n) => n.id), "ie"),
 		entities,
 		relationships,
 		submodels,
@@ -1961,11 +2758,14 @@ function parseModel(v) {
 		preSql: optStr(v.preSql, 1e6),
 		postSql: optStr(v.postSql, 1e6),
 		baselineOf: optId(v.baselineOf),
-		baselineAt: optStr(v.baselineAt, 40)
+		baselineAt: optStr(v.baselineAt, 40),
+		clusters: clusters.length ? clusters : void 0,
+		objects: objects.length && kind === "physical" ? objects : void 0
 	};
 	syncForeignKeys(model);
 	return model;
 }
+var template = (v) => typeof v === "string" && /^[A-Za-z0-9_{}]{1,100}$/.test(v) ? v : void 0;
 function parseNaming(v) {
 	if (!isObj(v)) return {
 		...DEFAULT_NAMING,
@@ -1985,7 +2785,11 @@ function parseNaming(v) {
 		], "upper"),
 		separator: /^[A-Za-z0-9_]*$/.test(separator) ? separator : "_",
 		maxLength: optNum(v.maxLength, 0, 1e3) ?? 0,
-		abbreviations
+		abbreviations,
+		tablePrefix: typeof v.tablePrefix === "string" && /^[A-Za-z0-9_]{1,30}$/.test(v.tablePrefix) ? v.tablePrefix : void 0,
+		pkTemplate: template(v.pkTemplate),
+		fkTemplate: template(v.fkTemplate),
+		ixTemplate: template(v.ixTemplate)
 	};
 }
 /** Parses and validates a document file. Throws an Error with a readable message on bad input. */
@@ -2043,6 +2847,17 @@ function parseDocument(text) {
 			});
 		}
 	} else tags = defaultTags();
+	let rules;
+	if (isObj(raw.rules)) for (const key of Object.keys(raw.rules).slice(0, 500)) {
+		const level = raw.rules[key];
+		if (FORBIDDEN_KEYS.has(key) || key.length > 200 || ![
+			"error",
+			"warning",
+			"info",
+			"off"
+		].includes(level)) continue;
+		(rules ??= {})[key] = level;
+	}
 	const modelById = new Map(models.map((m) => [m.id, m]));
 	for (const m of models) for (const e of m.entities) {
 		if (e.termId && !termIds.has(e.termId)) e.termId = void 0;
@@ -2077,119 +2892,9 @@ function parseDocument(text) {
 		naming: parseNaming(raw.naming),
 		glossary,
 		tags,
-		mappings
+		mappings,
+		rules
 	};
-}
-// src/core/naming.ts
-function splitWords(name) {
-	return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[\s_\-.]+/).filter(Boolean);
-}
-/** Turns a logical name ("Order Line Number") into a physical name ("ORDER_LINE_NUM"). */
-function applyNaming(name, ns) {
-	const abbr = new Map(ns.abbreviations.map((a) => [a.word.toLowerCase(), a.abbr]));
-	const words = splitWords(name.normalize("NFD").replace(/[̀-ͯ]/g, "")).map((w) => abbr.get(w.toLowerCase()) ?? w);
-	const sep = /^[A-Za-z0-9_]*$/.test(ns.separator) ? ns.separator : "_";
-	let out = words.join(sep).replace(/[^A-Za-z0-9_$#]/g, "");
-	if (ns.case === "upper") out = out.toUpperCase();
-	else if (ns.case === "lower") out = out.toLowerCase();
-	if (ns.maxLength > 0 && out.length > ns.maxLength) out = out.slice(0, ns.maxLength);
-	return out || name;
-}
-// src/core/report.ts
-/**
-* Self-contained HTML data dictionary report. Every model value is HTML-escaped.
-* `diagrams` optionally maps model id -> SVG markup produced by this application.
-*/
-function generateReport(doc, diagrams = {}) {
-	const out = [];
-	out.push("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">", `<title>${escapeHtml(doc.name)} - Data Dictionary</title>`, "<style>", "body{font:14px/1.45 \"Segoe UI\",system-ui,sans-serif;color:#1e293b;margin:32px;max-width:1100px}", "h1{font-size:24px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px;border-bottom:2px solid #334155;padding-bottom:4px}", "h3{font-size:15px;margin:24px 0 6px}table{border-collapse:collapse;width:100%;margin:6px 0 12px}", "th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f1f5f9}", ".muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}", "code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}", ".tag{border:1px solid;border-left-width:5px;border-radius:3px;padding:0 4px;font-size:12px;white-space:nowrap}", "</style></head><body>", `<h1>${escapeHtml(doc.name)}</h1><p class="muted">Data dictionary report &middot; ${doc.models.length} model(s)</p>`, "<nav>");
-	doc.models.forEach((m, i) => out.push(`<a href="#m${i}">${escapeHtml(m.name)}</a>`));
-	out.push("</nav>");
-	const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
-	const tagHtml = (tags) => (tags ?? []).map((t) => `<span class="tag" style="border-color:${doc.tags.find((d) => d.name === t)?.color ?? "#64748b"}">${escapeHtml(t)}</span>`).join(" ");
-	doc.models.forEach((m, i) => {
-		const fk = fkAttrIds(m);
-		const kind = m.kind === "physical" && m.platform ? `Physical &middot; ${escapeHtml(PLATFORM_LABEL[m.platform])}` : KIND_LABEL[m.kind];
-		const tables = m.entities.filter((e) => e.kind === "table");
-		const views = m.entities.filter((e) => e.kind === "view");
-		out.push(`<h2 id="m${i}">${escapeHtml(m.name)}</h2>`);
-		out.push(`<p class="muted">${kind} &middot; ${tables.length} ${m.kind === "physical" ? "tables" : "entities"}, ${views.length} views, ${m.relationships.length} relationships</p>`);
-		if (diagrams[m.id]) out.push(`<div class="diagram">${diagrams[m.id]}</div>`);
-		for (const e of m.entities) {
-			out.push(`<h3>${escapeHtml(e.schema ? `${e.schema}.${e.name}` : e.name)}${e.kind === "view" ? " <span class=\"muted\">(view)</span>" : ""}</h3>`);
-			if (e.definition) out.push(`<p>${escapeHtml(e.definition)}</p>`);
-			const facts = [
-				e.role ? `Role: ${escapeHtml(ENTITY_ROLES.find((r) => r.role === e.role)?.label ?? e.role)}` : "",
-				e.owner ? `Owner: ${escapeHtml(e.owner)}` : "",
-				e.steward ? `Steward: ${escapeHtml(e.steward)}` : "",
-				e.termId && term.has(e.termId) ? `Business term: ${escapeHtml(term.get(e.termId))}` : "",
-				e.tags?.length ? `Classification: ${tagHtml(e.tags)}` : ""
-			].filter(Boolean);
-			if (facts.length) out.push(`<p class="muted">${facts.join(" &middot; ")}</p>`);
-			if (e.note) out.push(`<p class="muted">${escapeHtml(e.note)}</p>`);
-			if (e.kind === "view") {
-				out.push(`<pre><code>${escapeHtml(e.viewSql ?? "")}</code></pre>`);
-				continue;
-			}
-			out.push("<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Classification</th><th>Definition</th></tr>");
-			for (const a of e.attributes) {
-				const key = [a.isPK ? "PK" : "", fk.has(a.id) ? "FK" : ""].filter(Boolean).join(", ");
-				out.push(`<tr><td>${escapeHtml(a.name)}</td><td><code>${escapeHtml(formatType(a))}</code></td><td>${a.nullable ? "Yes" : "No"}</td><td>${key}</td><td>${escapeHtml(a.defaultValue ?? "")}</td><td>${tagHtml(a.tags)}</td><td>${a.termId && term.has(a.termId) ? `<i>${escapeHtml(term.get(a.termId))}</i>. ` : ""}${escapeHtml(a.definition ?? "")}</td></tr>`);
-			}
-			out.push("</table>");
-			if (e.checks?.length) {
-				out.push("<table><tr><th>Check constraint</th><th>Expression</th></tr>");
-				for (const c of e.checks) out.push(`<tr><td>${escapeHtml(c.name)}</td><td><code>${escapeHtml(c.expression)}</code></td></tr>`);
-				out.push("</table>");
-			}
-			if (e.indexes.length) {
-				out.push("<table><tr><th>Index</th><th>Unique</th><th>Columns</th></tr>");
-				for (const ix of e.indexes) {
-					const cols = ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name ?? "?").join(", ");
-					out.push(`<tr><td>${escapeHtml(ix.name)}</td><td>${ix.unique ? "Yes" : "No"}</td><td>${escapeHtml(cols)}</td></tr>`);
-				}
-				out.push("</table>");
-			}
-		}
-		if (m.relationships.length) {
-			out.push("<h3>Relationships</h3><table><tr><th>Name</th><th>Parent</th><th>Child</th><th>Type</th><th>Columns</th></tr>");
-			for (const r of m.relationships) {
-				const parent = m.entities.find((e) => e.id === r.parentId);
-				const child = m.entities.find((e) => e.id === r.childId);
-				const cols = r.pairs.map((p) => {
-					const pa = parent?.attributes.find((a) => a.id === p.parentAttrId)?.name ?? "?";
-					return `${child?.attributes.find((a) => a.id === p.childAttrId)?.name ?? "?"} -> ${pa}`;
-				}).join(", ");
-				const type = r.type === "non-identifying" ? `non-identifying, ${r.optional ? "optional" : "mandatory"}` : r.type;
-				out.push(`<tr><td>${escapeHtml(r.name)}</td><td>${escapeHtml(parent?.name ?? "?")}</td><td>${escapeHtml(child?.name ?? "?")}</td><td>${escapeHtml(type)}</td><td>${escapeHtml(cols)}</td></tr>`);
-			}
-			out.push("</table>");
-		}
-	});
-	if (doc.domains.length) {
-		out.push("<h2>Domains</h2><table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Default</th><th>Definition</th></tr>");
-		for (const d of doc.domains) out.push(`<tr><td>${escapeHtml(d.name)}</td><td><code>${escapeHtml(formatType(d))}</code></td><td>${d.nullable ? "Yes" : "No"}</td><td>${escapeHtml(d.defaultValue ?? "")}</td><td>${escapeHtml(d.definition ?? "")}</td></tr>`);
-		out.push("</table>");
-	}
-	if (doc.glossary.length) {
-		out.push("<h2>Business Glossary</h2><table><tr><th>Term</th><th>Definition</th><th>Synonyms</th><th>Steward</th></tr>");
-		for (const t of doc.glossary) out.push(`<tr><td>${escapeHtml(t.name)}</td><td>${escapeHtml(t.definition ?? "")}</td><td>${escapeHtml(t.synonyms ?? "")}</td><td>${escapeHtml(t.steward ?? "")}</td></tr>`);
-		out.push("</table>");
-	}
-	const mappings = validMappings(doc);
-	if (mappings.length) {
-		out.push("<h2>Source-to-Target Mappings</h2><table><tr><th>Target</th><th>Source</th><th>Transformation</th><th>Notes</th></tr>");
-		for (const mp of mappings) out.push(`<tr><td>${escapeHtml(nodeLabel(doc, {
-			modelId: mp.targetModelId,
-			entityId: mp.targetEntityId
-		}, mp.targetAttrId))}</td><td>${escapeHtml(nodeLabel(doc, {
-			modelId: mp.sourceModelId,
-			entityId: mp.sourceEntityId
-		}, mp.sourceAttrId))}</td><td><code>${escapeHtml(mp.expression ?? "")}</code></td><td>${escapeHtml(mp.notes ?? "")}</td></tr>`);
-		out.push("</table>");
-	}
-	out.push("</body></html>");
-	return out.join("\n");
 }
 // src/core/layout.ts
 var DEFAULT_DISPLAY = {
@@ -2215,14 +2920,14 @@ function textWidth(text, bold = false) {
 	widthCache.set(key, w);
 	return w;
 }
-var attrLabel = (a, fk) => fk ? `${a.name} (FK)` : a.name;
+var attrLabel = (a, fk, marks = false) => (marks ? a.isPK ? "# " : a.nullable ? "o " : "* " : "") + (fk ? `${a.name} (FK)` : a.name);
 function measureEntity(e, fkIds, d) {
 	const title = e.schema ? `${e.schema}.${e.name}` : e.name;
 	const attrs = e.attributes.filter((a) => d.level === "all" || d.level === "keys" && (a.isPK || fkIds.has(a.id)) || d.level === "pk" && a.isPK);
 	let nameW = 0;
 	let typeW = 0;
 	for (const a of attrs) {
-		nameW = Math.max(nameW, textWidth(attrLabel(a, fkIds.has(a.id))));
+		nameW = Math.max(nameW, textWidth(attrLabel(a, fkIds.has(a.id), d.attrMarks), a.isPK));
 		if (d.showTypes) typeW = Math.max(typeW, textWidth(formatType(a)));
 	}
 	const nullW = d.showNulls && attrs.length ? textWidth("NOT NULL") : 0;
@@ -2267,6 +2972,44 @@ function measureEntity(e, fkIds, d) {
 		sepY,
 		typeX,
 		nullX
+	};
+}
+var intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+/** Nearest position to `start` where a w x h box overlaps none of `taken` (searched in rings). */
+function findFreeSpot(taken, w, h, start, margin = 30) {
+	const free = (x, y) => !taken.some((r) => intersects({
+		x: x - margin,
+		y: y - margin,
+		w: w + 2 * margin,
+		h: h + 2 * margin
+	}, r));
+	const snap = (v) => Math.round(v / 10) * 10;
+	const sx = snap(start.x);
+	const sy = snap(start.y);
+	if (free(sx, sy)) return {
+		x: sx,
+		y: sy
+	};
+	const STEP = 40;
+	for (let ring = 1; ring <= 60; ring++) for (let i = -ring; i <= ring; i++) {
+		const candidates = [
+			[i, ring],
+			[i, -ring],
+			[ring, i],
+			[-ring, i]
+		];
+		for (const [cx, cy] of candidates) {
+			const x = sx + cx * STEP;
+			const y = sy + cy * STEP;
+			if (free(x, y)) return {
+				x,
+				y
+			};
+		}
+	}
+	return {
+		x: sx,
+		y: sy
 	};
 }
 /**
@@ -2422,15 +3165,647 @@ function autoLayout(nodes, edges, origin = {
 	return pos;
 }
 /** Convenience: lay out a set of entities using their measured sizes. */
-function layoutEntities(entities, rels, fkIds, display = DEFAULT_DISPLAY) {
-	return autoLayout(entities.map((e) => {
+function layoutEntities(entities, rels, fkIds, display = DEFAULT_DISPLAY, style = "hierarchical") {
+	const nodes = entities.map((e) => {
 		const l = measureEntity(e, fkIds, display);
 		return {
 			id: e.id,
 			w: l.w,
 			h: l.h
 		};
-	}), rels.map((r) => [r.parentId, r.childId]));
+	});
+	const edges = rels.map((r) => [r.parentId, r.childId]);
+	if (style === "circular") return circularLayout(nodes, edges);
+	if (style === "grid") return gridLayout(nodes);
+	return autoLayout(nodes, edges);
+}
+/** Entities on a circle, most connected first so related ones tend to sit together. */
+function circularLayout(nodes, edges, origin = {
+	x: 40,
+	y: 40
+}) {
+	const pos = {};
+	if (!nodes.length) return pos;
+	const adj = /* @__PURE__ */ new Map();
+	for (const [a, b] of edges) {
+		adj.set(a, [...adj.get(a) ?? [], b]);
+		adj.set(b, [...adj.get(b) ?? [], a]);
+	}
+	const order = [];
+	const seen = /* @__PURE__ */ new Set();
+	const byId = new Map(nodes.map((n) => [n.id, n]));
+	for (const start of [...nodes].sort((a, b) => (adj.get(b.id)?.length ?? 0) - (adj.get(a.id)?.length ?? 0))) {
+		const stack = [start.id];
+		while (stack.length) {
+			const id = stack.pop();
+			if (seen.has(id) || !byId.has(id)) continue;
+			seen.add(id);
+			order.push(byId.get(id));
+			for (const n of adj.get(id) ?? []) if (!seen.has(n)) stack.push(n);
+		}
+	}
+	const perimeter = order.reduce((s, n) => s + Math.max(n.w, n.h) + 60, 0);
+	const radius = Math.max(160, perimeter / (2 * Math.PI));
+	const maxW = order.reduce((m, n) => Math.max(m, n.w), 0);
+	const maxH = order.reduce((m, n) => Math.max(m, n.h), 0);
+	order.forEach((n, i) => {
+		const angle = 2 * Math.PI * i / order.length - Math.PI / 2;
+		pos[n.id] = {
+			x: Math.round((origin.x + maxW / 2 + radius + radius * Math.cos(angle) - n.w / 2) / 10) * 10,
+			y: Math.round((origin.y + maxH / 2 + radius + radius * Math.sin(angle) - n.h / 2) / 10) * 10
+		};
+	});
+	return pos;
+}
+/** Entities in rows of equal column width, in their current order. */
+function gridLayout(nodes, origin = {
+	x: 40,
+	y: 40
+}) {
+	const pos = {};
+	const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length * 1.5)));
+	const cellW = nodes.reduce((m, n) => Math.max(m, n.w), 0) + 60;
+	let y = origin.y;
+	let rowH = 0;
+	nodes.forEach((n, i) => {
+		if (i > 0 && i % cols === 0) {
+			y += rowH + 60;
+			rowH = 0;
+		}
+		pos[n.id] = {
+			x: Math.round((origin.x + i % cols * cellW) / 10) * 10,
+			y: Math.round(y / 10) * 10
+		};
+		rowH = Math.max(rowH, n.h);
+	});
+	return pos;
+}
+// src/core/naming.ts
+function splitWords(name) {
+	return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[\s_\-.]+/).filter(Boolean);
+}
+/** Turns a logical name ("Order Line Number") into a physical name ("ORDER_LINE_NUM"). */
+function applyNaming(name, ns) {
+	const abbr = new Map(ns.abbreviations.map((a) => [a.word.toLowerCase(), a.abbr]));
+	const words = splitWords(name.normalize("NFD").replace(/[̀-ͯ]/g, "")).map((w) => abbr.get(w.toLowerCase()) ?? w);
+	const sep = /^[A-Za-z0-9_]*$/.test(ns.separator) ? ns.separator : "_";
+	let out = words.join(sep).replace(/[^A-Za-z0-9_$#]/g, "");
+	if (ns.case === "upper") out = out.toUpperCase();
+	else if (ns.case === "lower") out = out.toLowerCase();
+	if (ns.maxLength > 0 && out.length > ns.maxLength) out = out.slice(0, ns.maxLength);
+	return out || name;
+}
+/** Turns a physical name back into a business name: CUST_ORDER_NUM -> "Customer Order Number". */
+function logicalName(name, ns) {
+	const full = new Map(ns.abbreviations.map((a) => [a.abbr.toLowerCase(), a.word]));
+	let base = name;
+	if (ns.tablePrefix && base.toLowerCase().startsWith(ns.tablePrefix.toLowerCase())) base = base.slice(ns.tablePrefix.length);
+	return splitWords(base).map((w) => full.get(w.toLowerCase()) ?? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ") || name;
+}
+// src/core/subtypes.ts
+var clusterMembers = (model, clusterId) => model.relationships.filter((r) => r.clusterId === clusterId);
+/**
+* Makes `subtypeId` a subtype of `supertypeId`: an identifying, one-to-zero-or-one relationship
+* that belongs to a cluster. Reuses the supertype's first cluster unless `clusterId` is given.
+*/
+function addSubtype(model, supertypeId, subtypeId, clusterId) {
+	const sup = findEntity(model, supertypeId);
+	const sub = findEntity(model, subtypeId);
+	if (!sup || !sub || sup.kind !== "table" || sub.kind !== "table") return {
+		cluster: null,
+		note: "Pick two entities."
+	};
+	if (model.kind === "physical") return {
+		cluster: null,
+		note: "Subtype clusters exist in conceptual and logical models; physical models hold the resulting tables."
+	};
+	if (supertypeId === subtypeId) return {
+		cluster: null,
+		note: "An entity cannot be its own subtype."
+	};
+	if (model.relationships.some((r) => r.clusterId && r.parentId === supertypeId && r.childId === subtypeId)) return {
+		cluster: null,
+		note: `${sub.name} is already a subtype of ${sup.name}.`
+	};
+	if (wouldCycle(model, supertypeId, subtypeId)) return {
+		cluster: null,
+		note: "That would make an entity its own ancestor."
+	};
+	model.clusters ??= [];
+	let cluster = model.clusters.find((c) => clusterId ? c.id === clusterId : c.supertypeId === supertypeId);
+	if (!cluster) {
+		cluster = {
+			id: uid(),
+			supertypeId,
+			complete: false,
+			exclusive: true
+		};
+		model.clusters.push(cluster);
+	}
+	model.relationships.push({
+		id: uid(),
+		name: uniqueName(`${sup.name} is a ${sub.name}`, model.relationships.map((r) => r.name), " "),
+		parentId: supertypeId,
+		childId: subtypeId,
+		type: "identifying",
+		optional: false,
+		cardinality: "zero-or-one",
+		onDelete: "CASCADE",
+		onUpdate: "NO ACTION",
+		pairs: [],
+		clusterId: cluster.id
+	});
+	syncForeignKeys(model);
+	const note = sup.attributes.some((a) => a.isPK) ? void 0 : `${sup.name} has no primary key yet; subtypes inherit it once it has one.`;
+	return {
+		cluster: model.clusters.find((c) => c.id === cluster.id) ?? cluster,
+		note
+	};
+}
+/**
+* Rewrites a model so that its subtype clusters are gone, ready to become tables:
+*  - rollup: one table per cluster. Subtype attributes move into the supertype as nullable
+*    columns, a discriminator tells the rows apart, relationships are re-pointed.
+*  - rolldown: one table per subtype. Supertype attributes are copied into every subtype and the
+*    supertype disappears. Only done for complete clusters (otherwise rows would have no home).
+* Mutates `model`; pass a copy.
+*/
+function applySubtypeStrategy(model, strategy) {
+	const result = {
+		origin: /* @__PURE__ */ new Map(),
+		notes: []
+	};
+	if (strategy === "tables" || !model.clusters?.length) return result;
+	const entity = (id) => model.entities.find((e) => e.id === id);
+	const removeEntity = (id) => {
+		model.entities = model.entities.filter((e) => e.id !== id);
+		for (const s of model.submodels) {
+			s.entityIds = s.entityIds.filter((x) => x !== id);
+			delete s.positions[id];
+		}
+	};
+	const isSupertype = (id) => (model.clusters ?? []).some((c) => c.supertypeId === id);
+	for (let guard = 0; guard < 1e3 && model.clusters.length; guard++) {
+		const members = (c) => clusterMembers(model, c.id);
+		const cluster = strategy === "rollup" ? model.clusters.find((c) => members(c).every((r) => !isSupertype(r.childId))) ?? model.clusters[0] : model.clusters.find((c) => !model.relationships.some((r) => r.clusterId && r.childId === c.supertypeId)) ?? model.clusters[0];
+		const sup = entity(cluster.supertypeId);
+		const rels = members(cluster);
+		const drop = () => {
+			model.clusters = model.clusters.filter((c) => c.id !== cluster.id);
+		};
+		if (!sup || !rels.length) {
+			drop();
+			continue;
+		}
+		if (strategy === "rollup") {
+			if (!sup.attributes.some((a) => a.id === cluster.discriminatorAttrId)) sup.attributes.push({
+				id: uid(),
+				name: uniqueName(`${sup.name} Type`, sup.attributes.map((a) => a.name), " "),
+				dataType: "VARCHAR",
+				length: 30,
+				nullable: !cluster.complete,
+				isPK: false,
+				definition: `Discriminator: which subtype of ${sup.name} the row is.`
+			});
+			for (const r of rels) {
+				const sub = entity(r.childId);
+				if (!sub) continue;
+				const toParent = new Map(r.pairs.map((p) => [p.childAttrId, p.parentAttrId]));
+				for (const a of sub.attributes) {
+					if (toParent.has(a.id)) continue;
+					const taken = sup.attributes.map((x) => x.name);
+					const clash = taken.some((n) => n.toLowerCase() === a.name.toLowerCase());
+					sup.attributes.push({
+						...a,
+						name: uniqueName(clash ? `${sub.name} ${a.name}` : a.name, taken, " "),
+						isPK: false,
+						nullable: true
+					});
+				}
+				for (const x of model.relationships) {
+					if (x.id === r.id) continue;
+					if (x.parentId === sub.id) {
+						x.parentId = sup.id;
+						for (const p of x.pairs) p.parentAttrId = toParent.get(p.parentAttrId) ?? p.parentAttrId;
+					}
+					if (x.childId === sub.id) {
+						x.childId = sup.id;
+						if (x.type === "identifying") x.type = "non-identifying";
+						if (x.type === "non-identifying") x.optional = true;
+						x.clusterId = void 0;
+						for (const p of x.pairs) p.childAttrId = toParent.get(p.childAttrId) ?? p.childAttrId;
+					}
+				}
+				for (const ix of sub.indexes) sup.indexes.push({
+					...ix,
+					unique: false,
+					attributeIds: ix.attributeIds.map((x) => toParent.get(x) ?? x)
+				});
+				model.relationships = model.relationships.filter((x) => x.id !== r.id);
+				removeEntity(sub.id);
+			}
+			drop();
+		} else {
+			if (!cluster.complete) {
+				result.notes.push(`Cluster under ${sup.name} is incomplete, so ${sup.name} stays a table of its own (roll-down would lose rows that are no subtype).`);
+				for (const r of rels) r.clusterId = void 0;
+				drop();
+				continue;
+			}
+			const inherited = sup.attributes.filter((a) => !a.isPK);
+			const supAsChild = model.relationships.filter((x) => x.childId === sup.id && !rels.includes(x) && x.parentId !== sup.id);
+			for (const r of rels) {
+				const sub = entity(r.childId);
+				if (!sub) continue;
+				const keyOf = new Map(r.pairs.map((p) => [p.parentAttrId, p.childAttrId]));
+				for (const p of r.pairs) p.migrated = false;
+				const copyOf = /* @__PURE__ */ new Map();
+				let at = -1;
+				sub.attributes.forEach((a, i) => {
+					if (a.isPK) at = i;
+				});
+				for (const a of inherited) {
+					const copy = {
+						...a,
+						id: uid(),
+						name: uniqueName(a.name, sub.attributes.map((x) => x.name), " ")
+					};
+					sub.attributes.splice(++at, 0, copy);
+					copyOf.set(a.id, copy.id);
+					result.origin.set(copy.id, a.id);
+				}
+				for (const x of supAsChild) model.relationships.push({
+					...x,
+					id: uid(),
+					name: uniqueName(`${x.name} ${sub.name}`, model.relationships.map((y) => y.name), " "),
+					childId: sub.id,
+					pairs: x.pairs.map((p) => ({
+						...p,
+						migrated: false,
+						childAttrId: copyOf.get(p.childAttrId) ?? keyOf.get(p.childAttrId) ?? p.childAttrId
+					}))
+				});
+			}
+			for (const x of model.relationships.filter((y) => y.parentId === sup.id && !rels.includes(y))) {
+				const child = entity(x.childId);
+				result.notes.push(`Relationship ${x.name} pointed at ${sup.name}, which no longer exists after roll-down; ${child?.name ?? "the child"} keeps the columns without a foreign key.`);
+				for (const p of x.pairs) p.migrated = false;
+			}
+			model.relationships = model.relationships.filter((x) => x.parentId !== sup.id && x.childId !== sup.id);
+			removeEntity(sup.id);
+			drop();
+		}
+	}
+	model.clusters = void 0;
+	syncForeignKeys(model);
+	return result;
+}
+// src/core/physical.ts
+var fill = (template, values) => template.replace(/\{(\w+)\}/g, (m, key) => values[key] ?? m);
+function deriveModel(doc, source, kind, platform, name, options = {}) {
+	let src = source;
+	let origin = /* @__PURE__ */ new Map();
+	if (kind === "physical" && source.clusters?.length && options.subtypes && options.subtypes !== "tables") {
+		src = clone(source);
+		const res = applySubtypeStrategy(src, options.subtypes);
+		origin = res.origin;
+		options.notes?.push(...res.notes);
+	}
+	const ns = doc.naming;
+	const target = createModel(kind, name, platform);
+	const targetPlatform = target.platform;
+	target.notation = src.notation;
+	target.sourceModelId = source.id;
+	const toPhysicalNames = src.kind !== "physical" && kind === "physical";
+	const toLogicalNames = src.kind === "physical" && kind !== "physical";
+	const rename = (n) => toPhysicalNames ? applyNaming(n, ns) : toLogicalNames ? logicalName(n, ns) : n;
+	const tableName = (n) => toPhysicalNames && ns.tablePrefix ? ns.tablePrefix + rename(n) : rename(n);
+	const eMap = /* @__PURE__ */ new Map();
+	const aMap = /* @__PURE__ */ new Map();
+	const tableNames = [];
+	for (const e of src.entities) {
+		const colNames = [];
+		const ne = {
+			id: uid(),
+			kind: e.kind,
+			name: uniqueName(tableName(e.name), tableNames, "_"),
+			schema: e.schema,
+			storage: kind === "physical" ? e.storage : void 0,
+			definition: e.definition,
+			note: e.note,
+			viewSql: e.viewSql,
+			color: e.color,
+			role: e.role,
+			tags: e.tags ? [...e.tags] : void 0,
+			termId: e.termId,
+			owner: e.owner,
+			steward: e.steward,
+			checks: e.checks?.map((c) => ({
+				...c,
+				id: uid()
+			})),
+			sourceId: e.id,
+			attributes: e.attributes.map((a) => {
+				const t = convertType(a, src.platform, targetPlatform);
+				const na = {
+					...a,
+					id: uid(),
+					name: uniqueName(rename(a.name), colNames, "_"),
+					dataType: t.dataType,
+					length: t.length,
+					scale: t.scale,
+					identity: kind === "physical" ? a.identity : void 0,
+					tags: a.tags ? [...a.tags] : void 0,
+					sourceId: origin.get(a.id) ?? a.id
+				};
+				colNames.push(na.name);
+				aMap.set(a.id, na.id);
+				return na;
+			}),
+			indexes: []
+		};
+		if (toPhysicalNames && ns.pkTemplate) ne.pkName = fill(ns.pkTemplate, { table: ne.name });
+		ne.indexes = e.indexes.map((ix) => ({
+			id: uid(),
+			name: toPhysicalNames && ns.ixTemplate ? fill(ns.ixTemplate, {
+				table: ne.name,
+				columns: ix.attributeIds.map((x) => ne.attributes.find((a) => a.sourceId === (origin.get(x) ?? x))?.name ?? "").filter(Boolean).join("_")
+			}) : rename(ix.name),
+			unique: ix.unique,
+			attributeIds: ix.attributeIds.map((x) => aMap.get(x)).filter(Boolean)
+		}));
+		tableNames.push(ne.name);
+		eMap.set(e.id, ne.id);
+		target.entities.push(ne);
+	}
+	target.submodels = src.submodels.map((s) => {
+		const positions = {};
+		for (const [id, p] of Object.entries(s.positions)) {
+			const nid = eMap.get(id);
+			if (nid) positions[nid] = {
+				x: p.x,
+				y: p.y
+			};
+		}
+		return {
+			id: uid(),
+			name: s.name,
+			isMain: s.isMain,
+			entityIds: s.entityIds.map((id) => eMap.get(id)).filter(Boolean),
+			positions
+		};
+	});
+	const assocs = [];
+	const relNames = [];
+	const pushRel = (r) => {
+		r.name = uniqueName(r.name, relNames, "_");
+		relNames.push(r.name);
+		target.relationships.push(r);
+	};
+	for (const r of src.relationships) {
+		const parentId = eMap.get(r.parentId);
+		const childId = eMap.get(r.childId);
+		if (!parentId || !childId) continue;
+		if (r.type === "many-to-many" && kind === "physical") {
+			const parent = src.entities.find((e) => e.id === r.parentId);
+			const child = src.entities.find((e) => e.id === r.childId);
+			const assoc = {
+				id: uid(),
+				kind: "table",
+				name: uniqueName(tableName(`${parent.name} ${child.name}`), tableNames, "_"),
+				attributes: [],
+				indexes: [],
+				definition: `Associative table resolving the many-to-many relationship "${r.name}".`
+			};
+			tableNames.push(assoc.name);
+			target.entities.push(assoc);
+			assocs.push({
+				id: assoc.id,
+				parentId,
+				childId
+			});
+			src.submodels.forEach((s, i) => {
+				if (!(s.isMain || s.entityIds.includes(r.parentId) && s.entityIds.includes(r.childId))) return;
+				const a = s.positions[r.parentId] ?? {
+					x: 0,
+					y: 0
+				};
+				const b = s.positions[r.childId] ?? {
+					x: 0,
+					y: 0
+				};
+				const ts = target.submodels[i];
+				ts.positions[assoc.id] = {
+					x: Math.round((a.x + b.x) / 2),
+					y: Math.round((a.y + b.y) / 2) + 120
+				};
+				if (!ts.isMain) ts.entityIds.push(assoc.id);
+			});
+			const mk = (pid, pname) => ({
+				id: uid(),
+				name: `FK_${assoc.name}_${pname}`,
+				parentId: pid,
+				childId: assoc.id,
+				type: "identifying",
+				optional: false,
+				cardinality: "zero-or-more",
+				onDelete: r.onDelete,
+				onUpdate: r.onUpdate,
+				pairs: [],
+				sourceId: r.id
+			});
+			pushRel(mk(parentId, target.entities.find((e) => e.id === parentId).name));
+			pushRel(mk(childId, target.entities.find((e) => e.id === childId).name));
+			continue;
+		}
+		const nameOf = (id) => target.entities.find((e) => e.id === id)?.name ?? "";
+		pushRel({
+			...r,
+			id: uid(),
+			clusterId: void 0,
+			name: toPhysicalNames ? ns.fkTemplate ? fill(ns.fkTemplate, {
+				child: nameOf(childId),
+				parent: nameOf(parentId)
+			}) : rename(r.name) : r.name,
+			parentId,
+			childId,
+			sourceId: r.id,
+			pairs: r.pairs.map((p) => ({
+				...p,
+				parentAttrId: aMap.get(p.parentAttrId),
+				childAttrId: aMap.get(p.childAttrId)
+			})).filter((p) => p.parentAttrId && p.childAttrId)
+		});
+	}
+	if (kind !== "physical" && src.clusters?.length) {
+		target.clusters = [];
+		for (const c of src.clusters) {
+			const supertypeId = eMap.get(c.supertypeId);
+			if (!supertypeId) continue;
+			const nc = {
+				id: uid(),
+				supertypeId,
+				complete: c.complete,
+				exclusive: c.exclusive,
+				discriminatorAttrId: c.discriminatorAttrId ? aMap.get(c.discriminatorAttrId) : void 0
+			};
+			target.clusters.push(nc);
+			for (const r of target.relationships) if (src.relationships.find((x) => x.id === r.sourceId)?.clusterId === c.id) r.clusterId = nc.id;
+		}
+	}
+	if (!mainSubmodel(target)) throw new Error("derived model has no main submodel");
+	syncForeignKeys(target);
+	const fk = fkAttrIds(target);
+	const assocIds = new Set(assocs.map((a) => a.id));
+	for (const sub of target.submodels) {
+		const members = submodelEntities(target, sub);
+		const rectOf = (e) => {
+			const l = measureEntity(e, fk, DEFAULT_DISPLAY);
+			const p = sub.positions[e.id] ?? {
+				x: 0,
+				y: 0
+			};
+			return {
+				x: p.x,
+				y: p.y,
+				w: l.w,
+				h: l.h
+			};
+		};
+		const placed = /* @__PURE__ */ new Map();
+		for (const e of members) if (!assocIds.has(e.id)) placed.set(e.id, rectOf(e));
+		for (const a of assocs) {
+			const e = members.find((m) => m.id === a.id);
+			const pr = placed.get(a.parentId);
+			const cr = placed.get(a.childId);
+			if (!e || !pr || !cr) continue;
+			const size = rectOf(e);
+			const start = {
+				x: (pr.x + pr.w / 2 + cr.x + cr.w / 2) / 2 - size.w / 2,
+				y: (pr.y + pr.h / 2 + cr.y + cr.h / 2) / 2 - size.h / 2
+			};
+			const spot = findFreeSpot([...placed.values()], size.w, size.h, start);
+			sub.positions[e.id] = spot;
+			placed.set(e.id, {
+				...size,
+				x: spot.x,
+				y: spot.y
+			});
+		}
+		const rects = members.map(rectOf);
+		let overlap = false;
+		for (let i = 0; i < rects.length && !overlap; i++) for (let j = i + 1; j < rects.length; j++) if (intersects({
+			x: rects[i].x - 10,
+			y: rects[i].y - 10,
+			w: rects[i].w + 20,
+			h: rects[i].h + 20
+		}, rects[j])) {
+			overlap = true;
+			break;
+		}
+		if (overlap) {
+			const ids = new Set(members.map((m) => m.id));
+			const pos = layoutEntities(members, target.relationships.filter((r) => ids.has(r.parentId) && ids.has(r.childId)), fk);
+			for (const e of members) sub.positions[e.id] = pos[e.id];
+		}
+	}
+	return target;
+}
+// src/core/report.ts
+/**
+* Self-contained HTML data dictionary report. Every model value is HTML-escaped.
+* `diagrams` optionally maps model id -> SVG markup produced by this application.
+*/
+function generateReport(doc, diagrams = {}) {
+	const out = [];
+	out.push("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">", `<title>${escapeHtml(doc.name)} - Data Dictionary</title>`, "<style>", "body{font:14px/1.45 \"Segoe UI\",system-ui,sans-serif;color:#1e293b;margin:32px;max-width:1100px}", "h1{font-size:24px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px;border-bottom:2px solid #334155;padding-bottom:4px}", "h3{font-size:15px;margin:24px 0 6px}table{border-collapse:collapse;width:100%;margin:6px 0 12px}", "th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f1f5f9}", ".muted{color:#64748b}.diagram{overflow:auto;border:1px solid #cbd5e1;margin:8px 0;padding:8px}", "code{font-family:Consolas,monospace;font-size:13px}nav a{margin-right:12px}", ".tag{border:1px solid;border-left-width:5px;border-radius:3px;padding:0 4px;font-size:12px;white-space:nowrap}", "</style></head><body>", `<h1>${escapeHtml(doc.name)}</h1><p class="muted">Data dictionary report &middot; ${doc.models.length} model(s)</p>`, "<nav>");
+	doc.models.forEach((m, i) => out.push(`<a href="#m${i}">${escapeHtml(m.name)}</a>`));
+	out.push("</nav>");
+	const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
+	const tagHtml = (tags) => (tags ?? []).map((t) => `<span class="tag" style="border-color:${doc.tags.find((d) => d.name === t)?.color ?? "#64748b"}">${escapeHtml(t)}</span>`).join(" ");
+	doc.models.forEach((m, i) => {
+		const fk = fkAttrIds(m);
+		const kind = m.kind === "physical" && m.platform ? `Physical &middot; ${escapeHtml(PLATFORM_LABEL[m.platform])}` : KIND_LABEL[m.kind];
+		const tables = m.entities.filter((e) => e.kind === "table");
+		const views = m.entities.filter((e) => e.kind === "view");
+		out.push(`<h2 id="m${i}">${escapeHtml(m.name)}</h2>`);
+		out.push(`<p class="muted">${kind} &middot; ${tables.length} ${m.kind === "physical" ? "tables" : "entities"}, ${views.length} views, ${m.relationships.length} relationships</p>`);
+		if (diagrams[m.id]) out.push(`<div class="diagram">${diagrams[m.id]}</div>`);
+		for (const e of m.entities) {
+			out.push(`<h3>${escapeHtml(e.schema ? `${e.schema}.${e.name}` : e.name)}${e.kind === "view" ? " <span class=\"muted\">(view)</span>" : ""}</h3>`);
+			if (e.definition) out.push(`<p>${escapeHtml(e.definition)}</p>`);
+			const facts = [
+				e.role ? `Role: ${escapeHtml(ENTITY_ROLES.find((r) => r.role === e.role)?.label ?? e.role)}` : "",
+				e.owner ? `Owner: ${escapeHtml(e.owner)}` : "",
+				e.steward ? `Steward: ${escapeHtml(e.steward)}` : "",
+				e.termId && term.has(e.termId) ? `Business term: ${escapeHtml(term.get(e.termId))}` : "",
+				e.tags?.length ? `Classification: ${tagHtml(e.tags)}` : ""
+			].filter(Boolean);
+			if (facts.length) out.push(`<p class="muted">${facts.join(" &middot; ")}</p>`);
+			if (e.note) out.push(`<p class="muted">${escapeHtml(e.note)}</p>`);
+			if (e.kind === "view") {
+				out.push(`<pre><code>${escapeHtml(e.viewSql ?? "")}</code></pre>`);
+				continue;
+			}
+			out.push("<table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Key</th><th>Default</th><th>Classification</th><th>Definition</th></tr>");
+			for (const a of e.attributes) {
+				const key = [a.isPK ? "PK" : "", fk.has(a.id) ? "FK" : ""].filter(Boolean).join(", ");
+				out.push(`<tr><td>${escapeHtml(a.name)}</td><td><code>${escapeHtml(formatType(a))}</code></td><td>${a.nullable ? "Yes" : "No"}</td><td>${key}</td><td>${escapeHtml(a.defaultValue ?? "")}</td><td>${tagHtml(a.tags)}</td><td>${a.termId && term.has(a.termId) ? `<i>${escapeHtml(term.get(a.termId))}</i>. ` : ""}${escapeHtml(a.definition ?? "")}</td></tr>`);
+			}
+			out.push("</table>");
+			if (e.checks?.length) {
+				out.push("<table><tr><th>Check constraint</th><th>Expression</th></tr>");
+				for (const c of e.checks) out.push(`<tr><td>${escapeHtml(c.name)}</td><td><code>${escapeHtml(c.expression)}</code></td></tr>`);
+				out.push("</table>");
+			}
+			if (e.indexes.length) {
+				out.push("<table><tr><th>Index</th><th>Unique</th><th>Columns</th></tr>");
+				for (const ix of e.indexes) {
+					const cols = ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name ?? "?").join(", ");
+					out.push(`<tr><td>${escapeHtml(ix.name)}</td><td>${ix.unique ? "Yes" : "No"}</td><td>${escapeHtml(cols)}</td></tr>`);
+				}
+				out.push("</table>");
+			}
+		}
+		if (m.relationships.length) {
+			out.push("<h3>Relationships</h3><table><tr><th>Name</th><th>Parent</th><th>Child</th><th>Type</th><th>Columns</th></tr>");
+			for (const r of m.relationships) {
+				const parent = m.entities.find((e) => e.id === r.parentId);
+				const child = m.entities.find((e) => e.id === r.childId);
+				const cols = r.pairs.map((p) => {
+					const pa = parent?.attributes.find((a) => a.id === p.parentAttrId)?.name ?? "?";
+					return `${child?.attributes.find((a) => a.id === p.childAttrId)?.name ?? "?"} -> ${pa}`;
+				}).join(", ");
+				const type = r.type === "non-identifying" ? `non-identifying, ${r.optional ? "optional" : "mandatory"}` : r.type;
+				out.push(`<tr><td>${escapeHtml(r.name)}</td><td>${escapeHtml(parent?.name ?? "?")}</td><td>${escapeHtml(child?.name ?? "?")}</td><td>${escapeHtml(type)}</td><td>${escapeHtml(cols)}</td></tr>`);
+			}
+			out.push("</table>");
+		}
+	});
+	if (doc.domains.length) {
+		out.push("<h2>Domains</h2><table><tr><th>Name</th><th>Data type</th><th>Null</th><th>Default</th><th>Definition</th></tr>");
+		for (const d of doc.domains) out.push(`<tr><td>${escapeHtml(d.name)}</td><td><code>${escapeHtml(formatType(d))}</code></td><td>${d.nullable ? "Yes" : "No"}</td><td>${escapeHtml(d.defaultValue ?? "")}</td><td>${escapeHtml(d.definition ?? "")}</td></tr>`);
+		out.push("</table>");
+	}
+	if (doc.glossary.length) {
+		out.push("<h2>Business Glossary</h2><table><tr><th>Term</th><th>Definition</th><th>Synonyms</th><th>Steward</th></tr>");
+		for (const t of doc.glossary) out.push(`<tr><td>${escapeHtml(t.name)}</td><td>${escapeHtml(t.definition ?? "")}</td><td>${escapeHtml(t.synonyms ?? "")}</td><td>${escapeHtml(t.steward ?? "")}</td></tr>`);
+		out.push("</table>");
+	}
+	const mappings = validMappings(doc);
+	if (mappings.length) {
+		out.push("<h2>Source-to-Target Mappings</h2><table><tr><th>Target</th><th>Source</th><th>Transformation</th><th>Notes</th></tr>");
+		for (const mp of mappings) out.push(`<tr><td>${escapeHtml(nodeLabel(doc, {
+			modelId: mp.targetModelId,
+			entityId: mp.targetEntityId
+		}, mp.targetAttrId))}</td><td>${escapeHtml(nodeLabel(doc, {
+			modelId: mp.sourceModelId,
+			entityId: mp.sourceEntityId
+		}, mp.sourceAttrId))}</td><td><code>${escapeHtml(mp.expression ?? "")}</code></td><td>${escapeHtml(mp.notes ?? "")}</td></tr>`);
+		out.push("</table>");
+	}
+	out.push("</body></html>");
+	return out.join("\n");
 }
 // src/core/infer.ts
 var singular = (s) => s.length > 3 && /s$/i.test(s) ? s.slice(0, -1) : s;
@@ -2497,7 +3872,7 @@ function inferRelationships(model) {
 // src/core/sqlimport.ts
 var WORD_START = /[A-Za-z_@#\u0080-￿]/;
 var WORD_PART = /[A-Za-z0-9_@#$\u0080-￿]/;
-function tokenize(src) {
+function tokenize(src, backslashEscapes = false) {
 	const out = [];
 	const n = src.length;
 	let i = 0;
@@ -2505,6 +3880,12 @@ function tokenize(src) {
 		let j = i + 1;
 		let v = "";
 		while (j < n) {
+			if (backslashEscapes && kind === "s" && src[j] === "\\" && j + 1 < n) {
+				const e = src[j + 1];
+				v += e === "n" ? "\n" : e === "t" ? "	" : e;
+				j += 2;
+				continue;
+			}
 			if (src[j] === close) {
 				if (src[j + 1] === close) {
 					v += close;
@@ -2621,9 +4002,11 @@ var Cursor = class {
 	name() {
 		const parts = [];
 		for (;;) {
+			const tok = this.peek();
 			const id = this.ident();
 			if (id === void 0) break;
-			parts.push(id);
+			if (tok?.k === "q" && id.includes(".")) parts.push(...id.split(".").filter(Boolean));
+			else parts.push(id);
 			if (!this.eatP(".")) break;
 		}
 		if (!parts.length) return null;
@@ -2845,6 +4228,20 @@ function parseConstraint(c, table, cname) {
 	}
 	return false;
 }
+/** At OPTIONS(...): returns the description option (BigQuery) and moves past the list. */
+function optionsDescription(c) {
+	c.i++;
+	const start = c.i;
+	c.skipParens();
+	for (let i = start; i + 2 < c.i; i++) {
+		const [k, eq, v] = [
+			c.t[i],
+			c.t[i + 1],
+			c.t[i + 2]
+		];
+		if (k.k === "w" && k.v.toLowerCase() === "description" && eq.k === "p" && eq.v === "=" && (v.k === "s" || v.k === "q")) return v.v;
+	}
+}
 function parseColumn(c, table) {
 	const nameTok = c.peek();
 	if (!nameTok || nameTok.k !== "w" && nameTok.k !== "q") return;
@@ -2976,6 +4373,9 @@ function parseColumn(c, table) {
 				col.comment = s.v;
 				c.i++;
 			}
+		} else if (u === "OPTIONS" && c.p("(", 1)) {
+			const text = optionsDescription(c);
+			if (text !== void 0) col.comment = text;
 		} else if (c.p("(")) c.skipParens();
 		else c.i++;
 	}
@@ -3030,6 +4430,15 @@ function parseTableItem(c, table) {
 	}
 	parseColumn(c, table);
 }
+var OBJECT_KINDS = {
+	SEQUENCE: "sequence",
+	PROCEDURE: "procedure",
+	PROC: "procedure",
+	FUNCTION: "function",
+	TRIGGER: "trigger",
+	SCHEMA: "schema",
+	SYNONYM: "synonym"
+};
 var keyOf = (n) => n.name.toLowerCase();
 function findTable(parsed, ref) {
 	const candidates = parsed.tables.filter((t) => keyOf(t) === keyOf(ref));
@@ -3042,20 +4451,37 @@ function parseStatement(t, src, parsed) {
 	if (first === "CREATE") {
 		let j = 1;
 		let unique = false;
+		let materialized = false;
 		let kind = "";
 		while (j < Math.min(t.length, 10)) {
 			const u = c.kw(j);
 			if (u === "UNIQUE") unique = true;
+			if (u === "MATERIALIZED") materialized = true;
 			if (u === "TABLE" || u === "VIEW" || u === "INDEX") {
 				kind = u;
 				break;
 			}
+			if (OBJECT_KINDS[u]) {
+				c.i = j + 1;
+				c.eat("IF", "NOT", "EXISTS");
+				const nm = c.name();
+				if (!nm) return;
+				if ([
+					"procedure",
+					"function",
+					"trigger"
+				].includes(OBJECT_KINDS[u]) && !t.some((x) => x.k === "s" && src[x.a] === "$")) {
+					parsed.warnings.push(`${OBJECT_KINDS[u]} ${nm.name} was not imported: its end cannot be determined in this script.`);
+					return;
+				}
+				parsed.objects.push({
+					kind: OBJECT_KINDS[u],
+					name: nm.name,
+					sql: src.slice(t[0].a, t[t.length - 1].b).trim()
+				});
+				return;
+			}
 			if ([
-				"PROCEDURE",
-				"FUNCTION",
-				"TRIGGER",
-				"SEQUENCE",
-				"SCHEMA",
 				"DATABASE",
 				"TYPE",
 				"EXTENSION",
@@ -3066,6 +4492,17 @@ function parseStatement(t, src, parsed) {
 			j++;
 		}
 		if (!kind) return;
+		if (kind === "VIEW" && materialized) {
+			c.i = j + 1;
+			c.eat("IF", "NOT", "EXISTS");
+			const nm = c.name();
+			if (nm) parsed.objects.push({
+				kind: "materialized view",
+				name: nm.name,
+				sql: src.slice(t[0].a, t[t.length - 1].b).trim()
+			});
+			return;
+		}
 		c.i = j + 1;
 		if (kind === "INDEX") c.eat("CONCURRENTLY");
 		c.eat("IF", "NOT", "EXISTS");
@@ -3109,6 +4546,10 @@ function parseStatement(t, src, parsed) {
 					c.eatP("=");
 					const s = c.peek();
 					if (s?.k === "s") table.comment = s.v;
+				} else if (c.kw() === "OPTIONS" && c.p("(", 1)) {
+					const text = optionsDescription(c);
+					if (text !== void 0) table.comment = text;
+					continue;
 				}
 				c.i++;
 			}
@@ -3258,14 +4699,31 @@ function parseStatement(t, src, parsed) {
 		}
 	}
 }
-function parseSql(sql) {
-	const src = sql.replace(/^[ \t]*GO[ \t]*(?:--.*)?$/gim, ";");
-	const tokens = tokenize(src);
+function parseSql(sql, backslashEscapes = false) {
 	const parsed = {
 		tables: [],
 		views: [],
+		objects: [],
 		warnings: []
 	};
+	for (const batch of sql.split(/^[ \t]*GO[ \t]*(?:--.*)?$/gim)) {
+		const head = /^\s*(?:--.*\n\s*)*CREATE\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|TRIGGER)\s+([^\s(]+)/i.exec(batch);
+		if (head && /^[ \t]*GO[ \t]*$/im.test(sql)) {
+			const kind = OBJECT_KINDS[head[1].toUpperCase()];
+			const name = head[2].split(".").pop().replace(/[[\]"`]/g, "");
+			parsed.objects.push({
+				kind,
+				name,
+				sql: batch.trim().replace(/;+\s*$/, "")
+			});
+			continue;
+		}
+		parseBatch(batch, backslashEscapes, parsed);
+	}
+	return parsed;
+}
+function parseBatch(src, backslashEscapes, parsed) {
+	const tokens = tokenize(src, backslashEscapes);
 	let stmt = [];
 	const flush = () => {
 		if (stmt.length) try {
@@ -3278,7 +4736,6 @@ function parseSql(sql) {
 	for (const tok of tokens) if (tok.k === "p" && tok.v === ";") flush();
 	else stmt.push(tok);
 	flush();
-	return parsed;
 }
 function detectPlatform(sql) {
 	const score = {
@@ -3286,23 +4743,40 @@ function detectPlatform(sql) {
 		postgres: 0,
 		mysql: 0,
 		oracle: 0,
-		snowflake: 0
+		snowflake: 0,
+		bigquery: 0,
+		redshift: 0,
+		databricks: 0,
+		synapse: 0
 	};
 	const count = (re) => (sql.match(re) ?? []).length;
 	score.sqlserver = count(/\[[A-Za-z_]\w*\]/g) + 3 * count(/^\s*GO\s*$/gim) + 2 * count(/\b(NVARCHAR|DATETIME2|UNIQUEIDENTIFIER|IDENTITY\s*\()/gi);
 	score.mysql = count(/`/g) / 2 + 3 * count(/\b(AUTO_INCREMENT|ENGINE\s*=)/gi);
 	score.oracle = 2 * count(/\b(VARCHAR2|NVARCHAR2|NUMBER\s*\(|CLOB)\b/gi);
 	score.postgres = 2 * count(/\b(SERIAL|BIGSERIAL|BYTEA|JSONB|TIMESTAMPTZ)\b/gi) + count(/::/g);
-	score.snowflake = 3 * count(/\b(VARIANT|TIMESTAMP_NTZ|TIMESTAMP_TZ|TIMESTAMP_LTZ|AUTOINCREMENT)\b/gi);
+	score.snowflake = 3 * count(/\b(VARIANT|TIMESTAMP_TZ|TIMESTAMP_LTZ|AUTOINCREMENT)\b/gi) + count(/\bTIMESTAMP_NTZ\b/gi);
+	score.bigquery = 3 * count(/\b(INT64|FLOAT64|BIGNUMERIC)\b/gi) + 3 * count(/\bOPTIONS\s*\(/gi) + count(/\bSTRING\b/gi);
+	score.redshift = 3 * count(/\b(DISTKEY|SORTKEY|DISTSTYLE|VARBYTE|SUPER)\b/gi);
+	score.databricks = 3 * count(/\b(TBLPROPERTIES|USING\s+DELTA)\b/gi) + count(/\bSTRING\b/gi);
+	score.synapse = 4 * count(/\b(DISTRIBUTION\s*=|NONCLUSTERED\s*\([^)]*\)\s*NOT\s+ENFORCED)/gi);
 	let best = "sqlserver";
 	for (const p of Object.keys(score)) if (score[p] > score[best]) best = p;
 	return best;
 }
 /** Reverse-engineers a DDL script into a new physical model. */
 function importSql(sql, platform, name = "Imported", options = {}) {
-	const parsed = parseSql(sql);
+	const parsed = parseSql(sql, BACKSLASH_STRINGS.has(platform));
 	const warnings = [...parsed.warnings];
 	const model = createModel("physical", name, platform);
+	if (parsed.objects.length) {
+		model.objects = [];
+		for (const o of parsed.objects) model.objects.push({
+			id: uid(),
+			kind: o.kind,
+			name: uniqueName(o.name, model.objects.map((x) => x.name), "_"),
+			sql: o.sql
+		});
+	}
 	const entityOf = /* @__PURE__ */ new Map();
 	for (const t of parsed.tables) {
 		const pkCols = new Set((t.pk?.cols ?? []).map((c) => c.toLowerCase()));
@@ -3462,6 +4936,8 @@ function importSql(sql, platform, name = "Imported", options = {}) {
 	};
 }
 // src/core/validate.ts
+/** Rule id of a message: quoted names and numbers are blanked, so one rule has one id. */
+var ruleKey = (message) => message.replace(/"[^"]*"/g, "\"…\"").replace(/\d+/g, "N").replace(/: .*$/, "").slice(0, 200);
 /** Child columns of a relationship, in parent key order. */
 function fkColumns(model, r) {
 	const parent = model.entities.find((e) => e.id === r.parentId);
@@ -3479,14 +4955,18 @@ function hasSupportingIndex(child, cols) {
 	return starts(child.attributes.filter((a) => a.isPK).map((a) => a.id)) || child.indexes.some((ix) => starts(ix.attributeIds));
 }
 var NEEDS_LENGTH = /^(VARCHAR2?|NVARCHAR2?|VARBINARY|RAW)$/;
-/** Model validation: structural errors, platform limits and modeling hygiene. */
-function validateModel(model) {
+/**
+* Model validation: structural errors, platform limits, modeling hygiene and governance.
+* `overrides` changes the severity of a rule or switches it off (see ruleKey).
+*/
+function validateModel(model, overrides = {}) {
 	const issues = [];
 	const add = (severity, message, entityId, relId) => issues.push({
 		severity,
 		message,
 		entityId,
-		relId
+		relId,
+		rule: ""
 	});
 	const physical = model.kind === "physical";
 	const platform = model.platform;
@@ -3525,7 +5005,7 @@ function validateModel(model) {
 		if (e.role === "satellite" && !parentRoles.some((r) => r === "hub" || r === "link")) add("warning", `Satellite "${e.name}" must hang off a hub or a link.`, e.id);
 		for (const c of e.checks ?? []) {
 			if (!c.expression.trim()) add("error", `Check constraint "${c.name}" on "${e.name}" has no expression.`, e.id);
-			if (platform === "snowflake") add("warning", `Check constraint "${c.name}" on "${e.name}" is not supported on snowflake and is left out of the DDL.`, e.id);
+			if (platform && DIALECT[platform].checks === "none") add("warning", `Check constraint "${c.name}" on "${e.name}" is not supported on ${platform} and is left out of the DDL.`, e.id);
 		}
 		if (!e.definition?.trim()) add("info", `${noun} "${e.name}" has no definition.`, e.id);
 		const seen = /* @__PURE__ */ new Set();
@@ -3541,6 +5021,8 @@ function validateModel(model) {
 			if (physical && platform !== "postgres" && platform !== "snowflake" && NEEDS_LENGTH.test(a.dataType.toUpperCase()) && a.length === void 0) add("warning", `"${e.name}.${a.name}" (${a.dataType}) has no length.`, e.id);
 			if (!physical && !(a.dataType.toUpperCase() in LOGICAL_TYPES)) add("info", `"${e.name}.${a.name}" uses non-standard logical type ${a.dataType}; it is passed through unchanged.`, e.id);
 			if (a.identity && !a.isPK) add("warning", `"${e.name}.${a.name}" is an identity ${col} outside the primary key.`, e.id);
+			if (a.identity && platform && DIALECT[platform].identity === null) add("warning", `"${e.name}.${a.name}" is an identity column, which ${platform} does not have.`, e.id);
+			if (a.identity && platform === "databricks" && a.dataType.toUpperCase() !== "BIGINT") add("error", `"${e.name}.${a.name}": Delta identity columns must be BIGINT.`, e.id);
 			if (a.scale !== void 0 && a.length !== void 0 && a.length >= 0 && a.scale > a.length) add("error", `"${e.name}.${a.name}" has scale ${a.scale} greater than precision ${a.length}.`, e.id);
 		}
 		const ixNames = /* @__PURE__ */ new Set();
@@ -3571,7 +5053,8 @@ function validateModel(model) {
 		}
 	}
 	if (physical) {
-		if (platform !== "snowflake") for (const r of model.relationships) {
+		if (platform && DIALECT[platform].fk === "none" && model.relationships.length) add("info", `${platform} has no foreign key constraints: the ${model.relationships.length} relationships document the design but are not generated.`);
+		if (platform && DIALECT[platform].indexes !== "none") for (const r of model.relationships) {
 			const child = model.entities.find((e) => e.id === r.childId);
 			const cols = fkColumns(model, r);
 			if (child && cols.length && !hasSupportingIndex(child, cols)) issues.push({
@@ -3579,7 +5062,8 @@ function validateModel(model) {
 				message: `Foreign key "${r.name}" on "${child.name}" has no supporting index.`,
 				entityId: child.id,
 				relId: r.id,
-				fix: "index-fk"
+				fix: "index-fk",
+				rule: ""
 			});
 		}
 		const out = /* @__PURE__ */ new Map();
@@ -3620,12 +5104,26 @@ function validateModel(model) {
 			}
 		}
 	}
+	for (const c of model.clusters ?? []) {
+		const sup = model.entities.find((e) => e.id === c.supertypeId);
+		const members = model.relationships.filter((r) => r.clusterId === c.id);
+		if (sup && members.length === 1) add("info", `Subtype cluster under "${sup.name}" has a single subtype.`, sup.id);
+		if (sup && c.exclusive && !c.discriminatorAttrId) add("info", `Exclusive subtype cluster under "${sup.name}" has no discriminator attribute.`, sup.id);
+	}
 	const order = {
 		error: 0,
 		warning: 1,
 		info: 2
 	};
-	return issues.sort((a, b) => order[a.severity] - order[b.severity]);
+	const out = [];
+	for (const issue of issues) {
+		issue.rule = ruleKey(issue.message);
+		const override = overrides[issue.rule];
+		if (override === "off") continue;
+		if (override) issue.severity = override;
+		out.push(issue);
+	}
+	return out.sort((a, b) => order[a.severity] - order[b.severity]);
 }
 // cli/modeler.ts
 /**
@@ -3643,6 +5141,7 @@ var HELP = `modeler <command> [options]
   import   <schema.sql> [--platform P] [--infer] [--out FILE.dmj]     reverse engineer a DDL script into a model file
   export   <file.dmj> --format csv|stm|jsonschema|dbt|html [--model NAME] [--out FILE]
   models   <file.dmj>                                                 list the models in a file
+  run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
 Platforms: ${PLATFORMS.join(", ")}. Output goes to stdout unless --out is given.`;
 var UsageError = class extends Error {};
@@ -3699,7 +5198,21 @@ function emit(text, out) {
 		process.stderr.write(`wrote ${out}\n`);
 	} else process.stdout.write(text.endsWith("\n") ? text : text + "\n");
 }
-function run(argv) {
+/** Functions handed to automation scripts (modeler run). */
+var scriptApi = {
+	...model_exports,
+	addSubtype,
+	deriveModel,
+	validateModel,
+	generateDDL,
+	compareModels,
+	describeOp,
+	opsToSql,
+	importSql,
+	applyNaming,
+	uid
+};
+async function run(argv) {
 	const { pos, opt } = parseArgs(argv);
 	const [command, ...files] = pos;
 	if (!command || opt.help || command === "help") {
@@ -3707,6 +5220,16 @@ function run(argv) {
 		return command || opt.help ? 0 : 1;
 	}
 	switch (command) {
+		case "run": {
+			if (!files[0]) throw new UsageError("Missing script file.");
+			const doc = load(files[1]);
+			const mod = await import(pathToFileURL(resolve(files[0])).href);
+			if (typeof mod.default !== "function") throw new UsageError(`${files[0]} must export a default function (doc, api) => ...`);
+			await mod.default(doc, scriptApi);
+			const checked = parseDocument(serializeDocument(doc));
+			if (typeof opt.out === "string") emit(serializeDocument(checked), opt.out);
+			return 0;
+		}
 		case "models": {
 			const doc = load(files[0]);
 			for (const m of doc.models) emit(`${m.name}\t${m.kind}${m.platform ? "	" + m.platform : ""}\t${m.entities.length} entities\t${m.relationships.length} relationships${m.baselineOf ? "	baseline" : ""}`, void 0);
@@ -3722,7 +5245,7 @@ function run(argv) {
 			if (level === void 0) throw new UsageError("--fail-on must be error, warning or info.");
 			const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
 			let failing = 0;
-			for (const m of models) for (const issue of validateModel(m)) {
+			for (const m of models) for (const issue of validateModel(m, doc.rules)) {
 				if ({
 					error: 0,
 					warning: 1,
@@ -3790,9 +5313,9 @@ process.stdout.on("error", (err) => {
 	if (err.code === "EPIPE") process.exit(0);
 	throw err;
 });
-try {
-	process.exitCode = run(process.argv.slice(2));
-} catch (err) {
+run(process.argv.slice(2)).then((code) => {
+	process.exitCode = code;
+}, (err) => {
 	process.stderr.write(`${err instanceof UsageError ? err.message : `Unexpected error: ${err.stack}`}\n`);
 	process.exitCode = 1;
-}
+});

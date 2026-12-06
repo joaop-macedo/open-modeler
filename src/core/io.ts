@@ -1,8 +1,9 @@
 import type {
   Attribute, Cardinality, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
-  NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, Submodel, TagDef, Term,
+  NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, SchemaObject, SchemaObjectKind,
+  Submodel, SubtypeCluster, TagDef, Term,
 } from './types';
-import { CARDINALITIES, ENTITY_ROLES, PLATFORMS, REF_ACTIONS } from './types';
+import { CARDINALITIES, ENTITY_ROLES, NOTATIONS, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
 import { DEFAULT_NAMING, defaultTags, syncForeignKeys } from './model';
 import { uid } from './util';
 
@@ -98,6 +99,7 @@ function parseEntity(v: unknown): Entity | null {
     termId: optId(v.termId),
     owner: optStr(v.owner, 255),
     steward: optStr(v.steward, 255),
+    storage: optStr(v.storage, 8000),
   };
 }
 
@@ -150,6 +152,28 @@ function parseModel(v: unknown): DataModel | null {
       pairs,
       definition: optStr(raw.definition, 100000),
       sourceId: optId(raw.sourceId),
+      clusterId: optId(raw.clusterId),
+    });
+  }
+  const clusters: SubtypeCluster[] = [];
+  for (const raw of arr(v.clusters, 20000)) {
+    if (!isObj(raw) || !byId.has(str(raw.supertypeId, 64))) continue;
+    clusters.push({
+      id: id(raw.id),
+      supertypeId: str(raw.supertypeId, 64),
+      complete: bool(raw.complete),
+      exclusive: raw.exclusive !== false,
+      discriminatorAttrId: optId(raw.discriminatorAttrId),
+    });
+  }
+  const objects: SchemaObject[] = [];
+  for (const raw of arr(v.objects, 20000)) {
+    if (!isObj(raw) || typeof raw.sql !== 'string') continue;
+    objects.push({
+      id: id(raw.id),
+      kind: oneOf<SchemaObjectKind>(raw.kind, SCHEMA_OBJECT_KINDS, 'other'),
+      name: str(raw.name, 255, 'object'),
+      sql: raw.sql.slice(0, 1000000),
     });
   }
 
@@ -177,7 +201,7 @@ function parseModel(v: unknown): DataModel | null {
     name: str(v.name, 255, 'Model'),
     kind,
     platform: kind === 'physical' ? oneOf<Platform>(v.platform, PLATFORMS, 'sqlserver') : undefined,
-    notation: oneOf<Notation>(v.notation, ['ie', 'idef1x'], 'ie'),
+    notation: oneOf<Notation>(v.notation, NOTATIONS.map((n) => n.id), 'ie'),
     entities,
     relationships,
     submodels,
@@ -186,10 +210,15 @@ function parseModel(v: unknown): DataModel | null {
     postSql: optStr(v.postSql, 1000000),
     baselineOf: optId(v.baselineOf),
     baselineAt: optStr(v.baselineAt, 40),
+    clusters: clusters.length ? clusters : undefined,
+    objects: objects.length && kind === 'physical' ? objects : undefined,
   };
   syncForeignKeys(model);
   return model;
 }
+
+const template = (v: unknown): string | undefined =>
+  typeof v === 'string' && /^[A-Za-z0-9_{}]{1,100}$/.test(v) ? v : undefined;
 
 function parseNaming(v: unknown): NamingStandards {
   if (!isObj(v)) return { ...DEFAULT_NAMING, abbreviations: DEFAULT_NAMING.abbreviations.map((a) => ({ ...a })) };
@@ -205,6 +234,10 @@ function parseNaming(v: unknown): NamingStandards {
     separator: /^[A-Za-z0-9_]*$/.test(separator) ? separator : '_',
     maxLength: optNum(v.maxLength, 0, 1000) ?? 0,
     abbreviations,
+    tablePrefix: typeof v.tablePrefix === 'string' && /^[A-Za-z0-9_]{1,30}$/.test(v.tablePrefix) ? v.tablePrefix : undefined,
+    pkTemplate: template(v.pkTemplate),
+    fkTemplate: template(v.fkTemplate),
+    ixTemplate: template(v.ixTemplate),
   };
 }
 
@@ -268,6 +301,15 @@ export function parseDocument(text: string): ModelDocument {
     tags = defaultTags();
   }
 
+  let rules: ModelDocument['rules'];
+  if (isObj(raw.rules)) {
+    for (const key of Object.keys(raw.rules).slice(0, 500)) {
+      const level = raw.rules[key];
+      if (FORBIDDEN_KEYS.has(key) || key.length > 200 || !['error', 'warning', 'info', 'off'].includes(level as string)) continue;
+      (rules ??= {})[key] = level as 'error' | 'warning' | 'info' | 'off';
+    }
+  }
+
   // References that point nowhere are dropped here, so the rest of the app can trust them.
   const modelById = new Map(models.map((m) => [m.id, m]));
   for (const m of models) {
@@ -311,5 +353,6 @@ export function parseDocument(text: string): ModelDocument {
     glossary,
     tags,
     mappings,
+    rules,
   };
 }

@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { KIND_LABEL, PLATFORM_LABEL } from '../core/types';
+import { KIND_LABEL, NOTATIONS, PLATFORM_LABEL } from '../core/types';
 import { serializeDocument } from '../core/io';
 import {
   activeModel, activeSubmodel, getState, redo, selectModel, setPrefs, setUI, undo, useStore, zoomAt,
@@ -15,6 +15,7 @@ import {
   CompareDialog, DdlDialog, DeriveDialog, DomainsDialog, FindDialog, HelpDialog, ImportDialog, ModelDialog,
   NamingDialog, NewModelDialog, RelationshipEditor, SubmodelDialog, ValidateDialog,
 } from './Dialogs';
+import { ClusterEditor, SchemaObjectsDialog } from './Modeling';
 import { EntityEditor } from './EntityEditor';
 import { GlossaryDialog, ImpactDialog, MappingsDialog, TagsDialog } from './Governance';
 import { Explorer } from './Explorer';
@@ -71,6 +72,7 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'New Model…', run: open({ type: 'newModel' }) },
       { label: model.kind === 'logical' ? 'Generate Physical Model…' : 'Generate Model…', run: open({ type: 'derive' }) },
       { label: 'Model Properties…', run: open({ type: 'model', id: model.id }) },
+      { label: 'Schema Objects…', run: open({ type: 'objects' }), disabled: model.kind !== 'physical' },
       { label: 'Save Baseline', run: saveBaseline },
       { label: 'Infer Relationships from Names', run: inferModelRelationships },
       sep,
@@ -95,7 +97,10 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Export Mapping Specification (CSV)…', run: () => void exportMappingsCsv() },
     ]],
     ['Layout', [
-      { label: 'Auto Layout', run: autoLayoutDiagram },
+      { label: 'Auto Layout', run: () => autoLayoutDiagram() },
+      { label: 'Circular Layout', run: () => autoLayoutDiagram('circular') },
+      { label: 'Grid Layout', run: () => autoLayoutDiagram('grid') },
+      sep,
       { label: 'Align Left', run: () => alignSelection('left'), disabled: selEntityCount < 2 },
       { label: 'Align Top', run: () => alignSelection('top'), disabled: selEntityCount < 2 },
     ]],
@@ -179,7 +184,8 @@ const TOOLS: { tool: Tool; label: string; title: string; logicalOnly?: boolean }
   { tool: 'rel-identifying', label: 'Identifying', title: 'Identifying relationship: click parent, then child (R)' },
   { tool: 'rel-mandatory', label: 'Non-identifying', title: 'Non-identifying, mandatory relationship (I)' },
   { tool: 'rel-optional', label: 'Optional', title: 'Non-identifying, optional relationship (O)' },
-  { tool: 'rel-m2m', label: 'Many-to-many', title: 'Many-to-many relationship, logical models only (M)', logicalOnly: true },
+  { tool: 'rel-m2m', label: 'Many-to-many', title: 'Many-to-many relationship, conceptual and logical models (M)', logicalOnly: true },
+  { tool: 'subtype', label: 'Subtype', title: 'Supertype/subtype: click the supertype, then a subtype (S)', logicalOnly: true },
 ];
 
 function ToolBar() {
@@ -206,7 +212,7 @@ function ToolBar() {
         </button>
       ))}
       <span className="tb-sep" />
-      <button onClick={autoLayoutDiagram} title="Arrange the diagram automatically">Auto layout</button>
+      <button onClick={() => autoLayoutDiagram()} title="Arrange the diagram automatically">Auto layout</button>
       <button onClick={() => fitToWindow()} title="Fit to window (Ctrl+0)">Fit</button>
       <button onClick={() => zoomAt(0.8)} title="Zoom out" aria-label="Zoom out">−</button>
       <span className="zoom">{Math.round(zoom * 100)}%</span>
@@ -234,7 +240,7 @@ function StatusBar() {
       <span>{fileName || 'Unsaved document'}{dirty ? ' •' : ''}</span>
       <span>{model.name} / {sub.name}</span>
       <span>{model.kind === 'physical' && model.platform ? PLATFORM_LABEL[model.platform] : KIND_LABEL[model.kind]}{model.baselineOf ? ' (baseline)' : ''}</span>
-      <span>{model.notation === 'ie' ? "IE (crow's foot)" : 'IDEF1X'}</span>
+      <span>{NOTATIONS.find((n) => n.id === model.notation)?.label}</span>
       <span>{tables} {model.kind === 'physical' ? 'tables' : 'entities'}, {model.relationships.length} relationships</span>
       <span className="grow" />
       <span>{selected ? `${selected} selected` : ''}</span>
@@ -279,10 +285,12 @@ function DialogHost() {
     case 'tags': return <TagsDialog />;
     case 'mappings': return <MappingsDialog />;
     case 'impact': return <ImpactDialog key={dialog.id} id={dialog.id} />;
+    case 'cluster': return <ClusterEditor key={dialog.id} id={dialog.id} />;
+    case 'objects': return <SchemaObjectsDialog />;
   }
 }
 
-const TOOL_KEYS: Record<string, Tool> = { e: 'entity', v: 'view', r: 'rel-identifying', i: 'rel-mandatory', o: 'rel-optional', m: 'rel-m2m' };
+const TOOL_KEYS: Record<string, Tool> = { e: 'entity', v: 'view', r: 'rel-identifying', i: 'rel-mandatory', o: 'rel-optional', m: 'rel-m2m', s: 'subtype' };
 
 function useShortcuts(): void {
   useEffect(() => {
@@ -332,7 +340,7 @@ function useShortcuts(): void {
         const step = ev.shiftKey ? 50 : 10;
         nudgeSelection(ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0, ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0);
       } else if (TOOL_KEYS[key] && !ev.altKey) {
-        if (TOOL_KEYS[key] === 'rel-m2m' && activeModel(s).kind === 'physical') return;
+        if ((TOOL_KEYS[key] === 'rel-m2m' || TOOL_KEYS[key] === 'subtype') && activeModel(s).kind === 'physical') return;
         setUI({ tool: TOOL_KEYS[key], relFrom: null });
       }
     };

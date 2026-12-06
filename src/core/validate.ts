@@ -1,6 +1,6 @@
 import type { DataModel, Entity, Id, Relationship } from './types';
 import { LOGICAL_TYPES } from './datatypes';
-import { isReserved, NAME_LIMIT } from './ddl';
+import { DIALECT, isReserved, NAME_LIMIT } from './ddl';
 import { uid, uniqueName } from './util';
 
 export type Severity = 'error' | 'warning' | 'info';
@@ -12,7 +12,14 @@ export interface Issue {
   relId?: Id;
   /** Set when the problem can be repaired automatically (see applyFixes). */
   fix?: 'index-fk';
+  /** Stable id of the rule that raised it (the message with names and numbers blanked). */
+  rule: string;
 }
+
+export type RuleOverrides = Record<string, Severity | 'off'>;
+
+/** Rule id of a message: quoted names and numbers are blanked, so one rule has one id. */
+export const ruleKey = (message: string): string => message.replace(/"[^"]*"/g, '"…"').replace(/\d+/g, 'N').replace(/: .*$/, '').slice(0, 200);
 
 /** Child columns of a relationship, in parent key order. */
 function fkColumns(model: DataModel, r: Relationship): Id[] {
@@ -55,11 +62,14 @@ export function applyFixes(model: DataModel, issues: Issue[]): number {
 
 const NEEDS_LENGTH = /^(VARCHAR2?|NVARCHAR2?|VARBINARY|RAW)$/;
 
-/** Model validation: structural errors, platform limits and modeling hygiene. */
-export function validateModel(model: DataModel): Issue[] {
+/**
+ * Model validation: structural errors, platform limits, modeling hygiene and governance.
+ * `overrides` changes the severity of a rule or switches it off (see ruleKey).
+ */
+export function validateModel(model: DataModel, overrides: RuleOverrides = {}): Issue[] {
   const issues: Issue[] = [];
   const add = (severity: Severity, message: string, entityId?: Id, relId?: Id) =>
-    issues.push({ severity, message, entityId, relId });
+    issues.push({ severity, message, entityId, relId, rule: '' });
   const physical = model.kind === 'physical';
   const platform = model.platform;
   const limit = physical && platform ? NAME_LIMIT[platform] : 0;
@@ -103,7 +113,7 @@ export function validateModel(model: DataModel): Issue[] {
     if (e.role === 'satellite' && !parentRoles.some((r) => r === 'hub' || r === 'link')) add('warning', `Satellite "${e.name}" must hang off a hub or a link.`, e.id);
     for (const c of e.checks ?? []) {
       if (!c.expression.trim()) add('error', `Check constraint "${c.name}" on "${e.name}" has no expression.`, e.id);
-      if (platform === 'snowflake') add('warning', `Check constraint "${c.name}" on "${e.name}" is not supported on snowflake and is left out of the DDL.`, e.id);
+      if (platform && DIALECT[platform].checks === 'none') add('warning', `Check constraint "${c.name}" on "${e.name}" is not supported on ${platform} and is left out of the DDL.`, e.id);
     }
     if (!e.definition?.trim()) add('info', `${noun} "${e.name}" has no definition.`, e.id);
     const seen = new Set<string>();
@@ -123,6 +133,8 @@ export function validateModel(model: DataModel): Issue[] {
         add('info', `"${e.name}.${a.name}" uses non-standard logical type ${a.dataType}; it is passed through unchanged.`, e.id);
       }
       if (a.identity && !a.isPK) add('warning', `"${e.name}.${a.name}" is an identity ${col} outside the primary key.`, e.id);
+      if (a.identity && platform && DIALECT[platform].identity === null) add('warning', `"${e.name}.${a.name}" is an identity column, which ${platform} does not have.`, e.id);
+      if (a.identity && platform === 'databricks' && a.dataType.toUpperCase() !== 'BIGINT') add('error', `"${e.name}.${a.name}": Delta identity columns must be BIGINT.`, e.id);
       if (a.scale !== undefined && a.length !== undefined && a.length >= 0 && a.scale > a.length) {
         add('error', `"${e.name}.${a.name}" has scale ${a.scale} greater than precision ${a.length}.`, e.id);
       }
@@ -161,12 +173,15 @@ export function validateModel(model: DataModel): Issue[] {
   }
   if (physical) {
     // Foreign keys without a supporting index: slow joins and slow parent deletes.
-    if (platform !== 'snowflake') {
+    if (platform && DIALECT[platform].fk === 'none' && model.relationships.length) {
+      add('info', `${platform} has no foreign key constraints: the ${model.relationships.length} relationships document the design but are not generated.`);
+    }
+    if (platform && DIALECT[platform].indexes !== 'none') {
       for (const r of model.relationships) {
         const child = model.entities.find((e) => e.id === r.childId);
         const cols = fkColumns(model, r);
         if (child && cols.length && !hasSupportingIndex(child, cols)) {
-          issues.push({ severity: 'info', message: `Foreign key "${r.name}" on "${child.name}" has no supporting index.`, entityId: child.id, relId: r.id, fix: 'index-fk' });
+          issues.push({ severity: 'info', message: `Foreign key "${r.name}" on "${child.name}" has no supporting index.`, entityId: child.id, relId: r.id, fix: 'index-fk', rule: '' });
         }
       }
     }
@@ -205,6 +220,21 @@ export function validateModel(model: DataModel): Issue[] {
       }
     }
   }
+  // Subtype clusters.
+  for (const c of model.clusters ?? []) {
+    const sup = model.entities.find((e) => e.id === c.supertypeId);
+    const members = model.relationships.filter((r) => r.clusterId === c.id);
+    if (sup && members.length === 1) add('info', `Subtype cluster under "${sup.name}" has a single subtype.`, sup.id);
+    if (sup && c.exclusive && !c.discriminatorAttrId) add('info', `Exclusive subtype cluster under "${sup.name}" has no discriminator attribute.`, sup.id);
+  }
   const order: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
-  return issues.sort((a, b) => order[a.severity] - order[b.severity]);
+  const out: Issue[] = [];
+  for (const issue of issues) {
+    issue.rule = ruleKey(issue.message);
+    const override = overrides[issue.rule];
+    if (override === 'off') continue;
+    if (override) issue.severity = override;
+    out.push(issue);
+  }
+  return out.sort((a, b) => order[a.severity] - order[b.severity]);
 }

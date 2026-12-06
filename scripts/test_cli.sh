@@ -28,4 +28,17 @@ $CLI export $O/sample.dmj --format csv > $O/cli_dict.csv 2>/dev/null; check "exp
 echo '{"format":"modeler-dm","version":1,"models":"x"}' > $O/bad.dmj
 $CLI validate $O/bad.dmj > /dev/null 2> $O/cli_err.txt; check "malformed file is rejected with a message" 1 $? "no models" $O/cli_err.txt
 $CLI nonsense > /dev/null 2> $O/cli_err.txt; check "unknown command" 1 $? "Unknown command" $O/cli_err.txt
+cat > $O/prefix.mjs <<'JS'
+// Example automation script: prefix every table of the physical model, then check the model.
+export default (doc, api) => {
+  const model = doc.models.find((m) => m.kind === 'physical');
+  for (const e of model.entities) e.name = 'DW_' + e.name;
+  api.syncForeignKeys(model);
+  if (api.validateModel(model).some((i) => i.severity === 'error')) throw new Error('script broke the model');
+};
+JS
+$CLI run $O/prefix.mjs $O/sample.dmj --out $O/cli_scripted.dmj 2>/dev/null; check "run applies an automation script" 0 $?
+$CLI ddl $O/cli_scripted.dmj --model Warehouse > $O/cli_scripted_postgres.sql 2>/dev/null; check "scripted model generates DDL" 0 $? "CREATE TABLE DW_CUSTOMER" $O/cli_scripted_postgres.sql
+echo 'export default 5;' > $O/bad.mjs
+$CLI run $O/bad.mjs $O/sample.dmj > /dev/null 2> $O/cli_err.txt; check "run rejects a script without a function" 1 $? "must export a default function" $O/cli_err.txt
 exit $fail

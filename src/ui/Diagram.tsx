@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DataModel, Entity, Id, Notation, Point, Relationship, Submodel } from '../core/types';
+import type { DataModel, Entity, Id, Notation, Point, Relationship, Submodel, SubtypeCluster } from '../core/types';
 import { ENTITY_ROLES } from '../core/types';
 import { formatType } from '../core/datatypes';
 import {
@@ -17,7 +17,7 @@ const SELECT = '#2563eb';
 const layoutCache = new WeakMap<Entity, { key: string; layout: EntityLayout }>();
 
 export function layoutFor(e: Entity, fkIds: Set<Id>, d: DisplayOptions): EntityLayout {
-  let key = `${d.level}|${d.showTypes ? 1 : 0}|${d.showNulls ? 1 : 0}|`;
+  let key = `${d.level}|${d.showTypes ? 1 : 0}|${d.showNulls ? 1 : 0}|${d.attrMarks ? 1 : 0}|`;
   for (const a of e.attributes) key += fkIds.has(a.id) ? '1' : '0';
   const hit = layoutCache.get(e);
   if (hit && hit.key === key) return hit.layout;
@@ -40,12 +40,14 @@ interface BoxProps {
   lod: boolean;
   /** Classification tag name -> colour, for the governance overlay. */
   tagColors?: Map<string, string>;
+  /** Barker notation: attribute marks (# * o). */
+  marks?: boolean;
 }
 
 const ROLE_COLOR: Record<string, string> = { Dimensional: '#0f766e', 'Data Vault': '#6d28d9', Other: '#475569' };
 const tagColor = (tags: string[], colors?: Map<string, string>): string => colors?.get(tags[0]) ?? '#64748b';
 
-export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, rounded, showTypes, showNulls, lod, tagColors }: BoxProps) {
+export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, rounded, showTypes, showNulls, lod, tagColors, marks }: BoxProps) {
   const role = e.role ? ENTITY_ROLES.find((r) => r.role === e.role) : undefined;
   const view = e.kind === 'view';
   const head = e.color ?? (view ? '#e7defa' : '#dbe7f6');
@@ -91,7 +93,7 @@ export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, 
             </rect>
           )}
           <text x={PAD} y={r.y} fill={r.fk ? '#1d4ed8' : '#0f172a'} fontWeight={r.attr.isPK ? 600 : undefined}>
-            {attrLabel(r.attr, r.fk)}
+            {attrLabel(r.attr, r.fk, marks)}
           </text>
           {showTypes && <text x={l.typeX} y={r.y} fill="#64748b">{formatType(r.attr)}</text>}
           {showNulls && <text x={l.nullX} y={r.y} fill="#94a3b8">{r.attr.nullable ? 'NULL' : 'NOT NULL'}</text>}
@@ -103,7 +105,7 @@ export const EntityBox = memo(function EntityBox({ e, x, y, l, selected, armed, 
 
 const DIR: Record<Side, Point> = { l: { x: -1, y: 0 }, r: { x: 1, y: 0 }, t: { x: 0, y: -1 }, b: { x: 0, y: 1 } };
 
-type Mark = 'one' | 'zero-one' | 'many-zero' | 'many-one' | 'many' | 'dot' | 'diamond' | 'none';
+type Mark = 'one' | 'zero-one' | 'many-zero' | 'many-one' | 'many' | 'dot' | 'diamond' | 'diamond-filled' | 'bar' | 'none';
 
 function endMark(p: Point, side: Side, mark: Mark, color: string, key: string, label?: string): ReactNode {
   const d = DIR[side];
@@ -123,18 +125,50 @@ function endMark(p: Point, side: Side, mark: Mark, color: string, key: string, l
   else if (mark === 'many-one') parts.push(...crow, bar(16, 1));
   else if (mark === 'many') parts.push(...crow);
   else if (mark === 'dot') parts.push(circle(4, 0, color));
-  else if (mark === 'diamond') {
-    const pts = [at(0), at(6, -4), at(12), at(6, 4)].map((q) => `${q.x},${q.y}`).join(' ');
-    parts.push(<polygon key={0} points={pts} fill="#ffffff" stroke={color} strokeWidth={1.25} />);
+  else if (mark === 'bar') parts.push(bar(8, 0));
+  else if (mark === 'diamond' || mark === 'diamond-filled') {
+    const pts = [at(0), at(7, -4.5), at(14), at(7, 4.5)].map((q) => `${q.x},${q.y}`).join(' ');
+    parts.push(<polygon key={0} points={pts} fill={mark === 'diamond' ? '#ffffff' : color} stroke={color} strokeWidth={1.25} />);
   }
   if (label) {
-    const q = at(15, 11);
+    const q = at(mark === 'diamond-filled' ? 24 : 15, 11);
     parts.push(<text key="t" x={q.x} y={q.y + 4} textAnchor="middle" fontSize={11} fill={color}>{label}</text>);
   }
   return <g key={key}>{parts}</g>;
 }
 
-function marksFor(r: Relationship, notation: Notation): { parent: Mark; child: Mark; label?: string } {
+const UML_CARD: Record<string, string> = { 'zero-or-more': '0..*', 'one-or-more': '1..*', 'zero-or-one': '0..1', 'exactly-one': '1' };
+
+interface Marks {
+  parent: Mark;
+  child: Mark;
+  label?: string;
+  parentLabel?: string;
+  /** Which halves of the line are dashed: [parent half, child half]. */
+  dash: [boolean, boolean];
+}
+
+function marksFor(r: Relationship, notation: Notation): Marks {
+  const whole: [boolean, boolean] = [r.type === 'non-identifying', r.type === 'non-identifying'];
+  const m2m = r.type === 'many-to-many';
+  if (notation === 'uml') {
+    // Association with multiplicities; an identifying relationship is a composition.
+    return {
+      parent: r.type === 'identifying' ? 'diamond-filled' : 'none', child: 'none', dash: [false, false],
+      parentLabel: m2m ? '0..*' : r.optional ? '0..1' : '1', label: m2m ? '0..*' : UML_CARD[r.cardinality],
+    };
+  }
+  if (notation === 'barker') {
+    // Each half is solid when that end "must be" and dashed when it "may be"; a bar marks an
+    // identifying (UID) relationship.
+    const many = m2m || r.cardinality === 'zero-or-more' || r.cardinality === 'one-or-more';
+    const child: Mark = many ? (r.type === 'identifying' ? 'many-one' : 'many') : r.type === 'identifying' ? 'bar' : 'none';
+    return { parent: m2m ? 'many' : 'none', child, dash: [m2m || r.cardinality.startsWith('zero'), m2m || r.optional] };
+  }
+  return { ...marksForIe(r, notation), dash: whole };
+}
+
+function marksForIe(r: Relationship, notation: Notation): { parent: Mark; child: Mark; label?: string } {
   if (notation === 'idef1x') {
     if (r.type === 'many-to-many') return { parent: 'dot', child: 'dot' };
     const label = r.cardinality === 'one-or-more' ? 'P' : r.cardinality === 'zero-or-one' ? 'Z' : r.cardinality === 'exactly-one' ? '1' : undefined;
@@ -185,9 +219,27 @@ function clippedPath(pts: Point[], w: Rect): string {
   return d;
 }
 
+/** Splits a polyline at half its length. */
+function halves(pts: Point[]): [Point[], Point[]] {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.abs(pts[i].x - pts[i - 1].x) + Math.abs(pts[i].y - pts[i - 1].y);
+  let walked = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = Math.abs(pts[i].x - pts[i - 1].x) + Math.abs(pts[i].y - pts[i - 1].y);
+    if (walked + seg >= total / 2 && seg > 0) {
+      const t = (total / 2 - walked) / seg;
+      const mid = { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t };
+      return [[...pts.slice(0, i), mid], [mid, ...pts.slice(i)]];
+    }
+    walked += seg;
+  }
+  return [pts, []];
+}
+
 export const RelLine = memo(function RelLine({ r, route, notation, selected, lod, window, plain }: RelProps) {
   const pts = route.points;
-  const d = window && !lod ? clippedPath(pts, window) : pts.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' ');
+  const toPath = (list: Point[]) => (window && !lod ? clippedPath(list, window) : list.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' '));
+  const d = toPath(pts);
   const color = selected ? SELECT : INK;
   if (lod) {
     // Zoomed far out: one solid stroke. Dashes and end marks are sub-pixel and expensive to paint.
@@ -203,8 +255,14 @@ export const RelLine = memo(function RelLine({ r, route, notation, selected, lod
   return (
     <g data-rid={r.id}>
       {!plain && <path d={d} fill="none" stroke="transparent" strokeWidth={12} />}
-      <path d={d} fill="none" stroke={color} strokeWidth={selected ? 2 : 1.25} strokeDasharray={r.type === 'non-identifying' && !plain ? '7 4' : undefined} />
-      {endMark(pts[0], route.parentSide, m.parent, color, 'p')}
+      {m.dash[0] === m.dash[1] ? (
+        <path d={d} fill="none" stroke={color} strokeWidth={selected ? 2 : 1.25} strokeDasharray={m.dash[0] && !plain ? '7 4' : undefined} />
+      ) : (
+        halves(pts).map((half, i) => (
+          <path key={i} d={toPath(half)} fill="none" stroke={color} strokeWidth={selected ? 2 : 1.25} strokeDasharray={m.dash[i] && !plain ? '7 4' : undefined} />
+        ))
+      )}
+      {endMark(pts[0], route.parentSide, m.parent, color, 'p', m.parentLabel)}
       {endMark(pts[pts.length - 1], route.childSide, m.child, color, 'c', m.label)}
       {r.verbPhrase && (
         <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 5} textAnchor="middle" fontSize={11} fill="#475569" stroke="#ffffff" strokeWidth={3} paintOrder="stroke">
@@ -224,9 +282,85 @@ function sameRel(a: RelProps, b: RelProps): boolean {
   return true;
 }
 
+/** Geometry of one supertype/subtype cluster: stem from the supertype, symbol, branches to subtypes. */
+export interface ClusterShape {
+  cluster: SubtypeCluster;
+  center: Point;
+  side: Side;
+  stem: Point[];
+  branches: Point[][];
+}
+
+const SYMBOL_R = 9;
+
+function clusterShapes(model: DataModel, rects: Map<Id, Rect>): ClusterShape[] {
+  const out: ClusterShape[] = [];
+  for (const cluster of model.clusters ?? []) {
+    const sup = rects.get(cluster.supertypeId);
+    const kids = model.relationships.filter((r) => r.clusterId === cluster.id).map((r) => rects.get(r.childId)).filter((r): r is Rect => !!r);
+    if (!sup || !kids.length) continue;
+    const mid = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+    const s = mid(sup);
+    const cx = kids.reduce((t, k) => t + mid(k).x, 0) / kids.length - s.x;
+    const cy = kids.reduce((t, k) => t + mid(k).y, 0) / kids.length - s.y;
+    const side: Side = Math.abs(cy) * sup.w >= Math.abs(cx) * sup.h ? (cy >= 0 ? 'b' : 't') : cx >= 0 ? 'r' : 'l';
+    const d = DIR[side];
+    const anchor = { x: s.x + (d.x * sup.w) / 2, y: s.y + (d.y * sup.h) / 2 };
+    const center = { x: anchor.x + d.x * 30, y: anchor.y + d.y * 30 };
+    const start = { x: center.x + d.x * SYMBOL_R, y: center.y + d.y * SYMBOL_R };
+    const bus = { x: start.x + d.x * 16, y: start.y + d.y * 16 };
+    const branches = kids.map((k) => {
+      const m = mid(k);
+      if (d.y !== 0) {
+        const edge = d.y > 0 ? k.y : k.y + k.h;
+        return (edge - bus.y) * d.y > 4 ? [start, { x: start.x, y: bus.y }, { x: m.x, y: bus.y }, { x: m.x, y: edge }] : [start, m];
+      }
+      const edge = d.x > 0 ? k.x : k.x + k.w;
+      return (edge - bus.x) * d.x > 4 ? [start, { x: bus.x, y: start.y }, { x: bus.x, y: m.y }, { x: edge, y: m.y }] : [start, m];
+    });
+    out.push({ cluster, center, side, stem: [anchor, { x: center.x - d.x * SYMBOL_R, y: center.y - d.y * SYMBOL_R }], branches });
+  }
+  return out;
+}
+
+const ClusterView = memo(function ClusterView({ shape, notation }: { shape: ClusterShape; notation: Notation }) {
+  const { cluster: c, center, side } = shape;
+  const d = DIR[side];
+  const n = { x: -d.y, y: d.x };
+  const line = (pts: Point[], key: string) => <polyline key={key} points={pts.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={INK} strokeWidth={1.25} />;
+  const bar = (k: number) => {
+    const a = { x: center.x + d.x * k - n.x * 9, y: center.y + d.y * k - n.y * 9 };
+    const b = { x: center.x + d.x * k + n.x * 9, y: center.y + d.y * k + n.y * 9 };
+    return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={INK} strokeWidth={1.25} />;
+  };
+  const tip = { x: center.x - d.x * SYMBOL_R, y: center.y - d.y * SYMBOL_R };
+  const base = (o: number) => `${center.x + d.x * SYMBOL_R + n.x * o},${center.y + d.y * SYMBOL_R + n.y * o}`;
+  return (
+    <g data-cid={c.id} style={{ cursor: 'pointer' }}>
+      <title>{`Subtype cluster: ${c.complete ? 'complete' : 'incomplete'}, ${c.exclusive ? 'exclusive' : 'inclusive'} (double-click to edit)`}</title>
+      {line(shape.stem, 'stem')}
+      {shape.branches.map((b, i) => line(b, `b${i}`))}
+      {notation === 'uml' ? (
+        <polygon points={`${tip.x},${tip.y} ${base(-10)} ${base(10)}`} fill="#ffffff" stroke={INK} strokeWidth={1.25} />
+      ) : (
+        <>
+          <circle cx={center.x} cy={center.y} r={SYMBOL_R} fill="#ffffff" stroke={INK} strokeWidth={1.25} />
+          {c.exclusive && (
+            <path d={`M${center.x - 5},${center.y - 5} L${center.x + 5},${center.y + 5} M${center.x + 5},${center.y - 5} L${center.x - 5},${center.y + 5}`} stroke={INK} strokeWidth={1.25} />
+          )}
+          {bar(SYMBOL_R + 3)}
+          {c.complete && bar(SYMBOL_R + 6)}
+        </>
+      )}
+      <circle cx={center.x} cy={center.y} r={SYMBOL_R + 4} fill="transparent" />
+    </g>
+  );
+});
+
 export interface Scene {
   entities: Entity[];
   rels: Relationship[];
+  clusters: ClusterShape[];
   layouts: Map<Id, EntityLayout>;
   rects: Map<Id, Rect>;
   routes: Map<Id, Route>;
@@ -238,6 +372,7 @@ export function buildScene(
   model: DataModel, sub: Submodel, display: DisplayOptions, offset?: { ids: Set<Id>; dx: number; dy: number },
 ): Scene {
   const fkIds = fkAttrIds(model);
+  if (model.notation === 'barker') display = { ...display, attrMarks: true };
   const entities = submodelEntities(model, sub);
   const main = mainSubmodel(model);
   const layouts = new Map<Id, EntityLayout>();
@@ -249,8 +384,12 @@ export function buildScene(
     layouts.set(e.id, l);
     rects.set(e.id, { x: p.x + (moved ? offset!.dx : 0), y: p.y + (moved ? offset!.dy : 0), w: l.w, h: l.h });
   }
-  const rels = model.relationships.filter((r) => rects.has(r.parentId) && rects.has(r.childId));
-  return { entities, rels, layouts, rects, routes: computeRoutes(rels, rects), dependents: dependentEntityIds(model) };
+  // Subtype links are drawn by their cluster, not as individual relationship lines.
+  const rels = model.relationships.filter((r) => !r.clusterId && rects.has(r.parentId) && rects.has(r.childId));
+  return {
+    entities, rels, layouts, rects, routes: computeRoutes(rels, rects), dependents: dependentEntityIds(model),
+    clusters: clusterShapes(model, rects),
+  };
 }
 
 interface ContentProps {
@@ -312,6 +451,7 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
       {visible.map((r) => (
         <RelLine key={r.id} r={r} route={scene.routes.get(r.id)!} notation={notation} selected={!!selRels?.has(r.id)} lod={lod} window={window} plain={plain} />
       ))}
+      {scene.clusters.map((shape) => <ClusterView key={shape.cluster.id} shape={shape} notation={notation} />)}
       {scene.entities.map((e) => {
         const rect = scene.rects.get(e.id)!;
         if (clip && !intersects(rect, clip)) return null;
@@ -324,7 +464,8 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
             l={scene.layouts.get(e.id)!}
             selected={!!selEntities?.has(e.id)}
             armed={armedId === e.id}
-            rounded={notation === 'idef1x' && scene.dependents.has(e.id)}
+            rounded={notation === 'barker' || (notation === 'idef1x' && scene.dependents.has(e.id))}
+            marks={notation === 'barker'}
             showTypes={display.showTypes}
             showNulls={display.showNulls}
             lod={lod}

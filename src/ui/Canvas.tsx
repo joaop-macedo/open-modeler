@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Id, Point, RelType } from '../core/types';
 import { boundsOf, intersects, type Rect } from '../core/layout';
 import { addEntity, addRelationship } from '../core/model';
+import { addSubtype } from '../core/subtypes';
 import {
   activeModel, activeSubmodel, getState, onFitRequest, setUI, toast, updateModel, useStore, viewport, zoomAt,
 } from '../state/store';
@@ -154,6 +155,7 @@ export function Canvas() {
     const target = ev.target as Element;
     const eid = target.closest('[data-eid]')?.getAttribute('data-eid') ?? null;
     const rid = target.closest('[data-rid]')?.getAttribute('data-rid') ?? null;
+    const cid = target.closest('[data-cid]')?.getAttribute('data-cid') ?? null;
     const pt = toWorld(ev);
     (document.activeElement as HTMLElement | null)?.blur?.();
     svgRef.current!.setPointerCapture(ev.pointerId);
@@ -167,7 +169,7 @@ export function Canvas() {
 
     // Double click (detected here because pointer capture retargets click events).
     const now = Date.now();
-    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : '';
+    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : cid ? `c:${cid}` : '';
     const toolClick = s.ui.tool !== 'select';
     const dbl =
       !toolClick && hit !== '' && lastDown.current.id === hit && now - lastDown.current.t < 400 &&
@@ -182,6 +184,29 @@ export function Canvas() {
         created = addEntity(m, s.ui.submodelId, { x: snapTo(pt.x, s.ui.prefs.snap), y: snapTo(pt.y, s.ui.prefs.snap) }, kind).id;
       });
       setUI({ tool: ev.shiftKey ? s.ui.tool : 'select', selEntities: created ? [created] : [], selRels: [] });
+      return;
+    }
+    if (s.ui.tool === 'subtype') {
+      if (!eid) {
+        setUI({ relFrom: null });
+        return;
+      }
+      if (!s.ui.relFrom) {
+        setUI({ relFrom: eid, selEntities: [], selRels: [] });
+        return;
+      }
+      let note: string | undefined;
+      const supertypeId = s.ui.relFrom;
+      updateModel((m) => {
+        note = addSubtype(m, supertypeId, eid).note;
+      });
+      if (note) toast(note);
+      // Stay armed on the same supertype with Shift, to add several subtypes in a row.
+      setUI({ relFrom: ev.shiftKey ? supertypeId : null, tool: ev.shiftKey ? 'subtype' : 'select' });
+      return;
+    }
+    if (cid && s.ui.tool === 'select') {
+      if (dbl) setUI({ dialog: { type: 'cluster', id: cid }, selEntities: [], selRels: [] });
       return;
     }
     const relTool = REL_TOOL[s.ui.tool];
@@ -291,7 +316,7 @@ export function Canvas() {
   };
   const armedRect = ui.relFrom ? scene.rects.get(ui.relFrom) : undefined;
   const cursor =
-    tool === 'pan' ? 'grab' : tool === 'entity' || tool === 'view' ? 'copy' : tool.startsWith('rel-') ? 'crosshair' : 'default';
+    tool === 'pan' ? 'grab' : tool === 'entity' || tool === 'view' ? 'copy' : tool.startsWith('rel-') || tool === 'subtype' ? 'crosshair' : 'default';
   const gridSize = GRID * 2 * view.zoom;
 
   return (
@@ -349,6 +374,9 @@ export function Canvas() {
       )}
       {tool.startsWith('rel-') && (
         <div className="canvas-banner">{ui.relFrom ? 'Now click the child entity' : 'Click the parent entity'} &middot; Esc cancels</div>
+      )}
+      {tool === 'subtype' && (
+        <div className="canvas-banner">{ui.relFrom ? 'Now click a subtype (Shift+click to add several)' : 'Click the supertype'} &middot; Esc cancels</div>
       )}
       {prefs.overview && scene.entities.length > 0 && <Overview scene={scene} size={size} />}
     </div>

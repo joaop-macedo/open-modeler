@@ -68,6 +68,48 @@ const FROM_LOGICAL: Record<Platform, Record<string, string>> = {
     TIMESTAMPTZ: 'TIMESTAMP_TZ', BINARY: 'BINARY(L?)', VARBINARY: 'VARBINARY(L?)',
     BLOB: 'BINARY', UNIQUEID: 'VARCHAR(36)', XML: 'VARIANT', JSON: 'VARIANT',
   },
+  bigquery: {
+    CHAR: 'STRING(L)', VARCHAR: 'STRING(L?)', NCHAR: 'STRING(L)', NVARCHAR: 'STRING(L?)',
+    TEXT: 'STRING', NTEXT: 'STRING', INTEGER: 'INT64', SMALLINT: 'INT64', BIGINT: 'INT64',
+    TINYINT: 'INT64', DECIMAL: 'NUMERIC(P,S)', NUMERIC: 'NUMERIC(P,S)', FLOAT: 'FLOAT64',
+    REAL: 'FLOAT64', DOUBLE: 'FLOAT64', MONEY: 'NUMERIC(19,4)', BOOLEAN: 'BOOL', DATE: 'DATE',
+    TIME: 'TIME', DATETIME: 'DATETIME', TIMESTAMP: 'DATETIME', TIMESTAMPTZ: 'TIMESTAMP',
+    BINARY: 'BYTES(L?)', VARBINARY: 'BYTES(L?)', BLOB: 'BYTES', UNIQUEID: 'STRING(36)',
+    XML: 'STRING', JSON: 'JSON',
+  },
+  redshift: {
+    CHAR: 'CHAR(L)', VARCHAR: 'VARCHAR(L)', NCHAR: 'CHAR(L)', NVARCHAR: 'VARCHAR(L)',
+    TEXT: 'VARCHAR(65535)', NTEXT: 'VARCHAR(65535)', INTEGER: 'INTEGER', SMALLINT: 'SMALLINT',
+    BIGINT: 'BIGINT', TINYINT: 'SMALLINT', DECIMAL: 'DECIMAL(P,S)', NUMERIC: 'DECIMAL(P,S)',
+    FLOAT: 'DOUBLE PRECISION', REAL: 'REAL', DOUBLE: 'DOUBLE PRECISION', MONEY: 'DECIMAL(19,4)',
+    BOOLEAN: 'BOOLEAN', DATE: 'DATE', TIME: 'TIME', DATETIME: 'TIMESTAMP', TIMESTAMP: 'TIMESTAMP',
+    TIMESTAMPTZ: 'TIMESTAMPTZ', BINARY: 'VARBYTE(L)', VARBINARY: 'VARBYTE(L)',
+    BLOB: 'VARBYTE(1024000)', UNIQUEID: 'CHAR(36)', XML: 'VARCHAR(65535)', JSON: 'SUPER',
+  },
+  databricks: {
+    CHAR: 'CHAR(L)', VARCHAR: 'VARCHAR(L)', NCHAR: 'CHAR(L)', NVARCHAR: 'VARCHAR(L)',
+    TEXT: 'STRING', NTEXT: 'STRING', INTEGER: 'INT', SMALLINT: 'SMALLINT', BIGINT: 'BIGINT',
+    TINYINT: 'TINYINT', DECIMAL: 'DECIMAL(P,S)', NUMERIC: 'DECIMAL(P,S)', FLOAT: 'DOUBLE',
+    REAL: 'FLOAT', DOUBLE: 'DOUBLE', MONEY: 'DECIMAL(19,4)', BOOLEAN: 'BOOLEAN', DATE: 'DATE',
+    TIME: 'STRING', DATETIME: 'TIMESTAMP_NTZ', TIMESTAMP: 'TIMESTAMP_NTZ',
+    TIMESTAMPTZ: 'TIMESTAMP', BINARY: 'BINARY', VARBINARY: 'BINARY', BLOB: 'BINARY',
+    UNIQUEID: 'STRING', XML: 'STRING', JSON: 'VARIANT',
+  },
+  synapse: {
+    CHAR: 'CHAR(L)', VARCHAR: 'VARCHAR(L)', NCHAR: 'NCHAR(L)', NVARCHAR: 'NVARCHAR(L)',
+    TEXT: 'VARCHAR(8000)', NTEXT: 'NVARCHAR(4000)', INTEGER: 'INT', SMALLINT: 'SMALLINT',
+    BIGINT: 'BIGINT', TINYINT: 'TINYINT', DECIMAL: 'DECIMAL(P,S)', NUMERIC: 'NUMERIC(P,S)',
+    FLOAT: 'FLOAT', REAL: 'REAL', DOUBLE: 'FLOAT', MONEY: 'MONEY', BOOLEAN: 'BIT', DATE: 'DATE',
+    TIME: 'TIME', DATETIME: 'DATETIME2', TIMESTAMP: 'DATETIME2', TIMESTAMPTZ: 'DATETIMEOFFSET',
+    BINARY: 'BINARY(L)', VARBINARY: 'VARBINARY(L)', BLOB: 'VARBINARY(8000)',
+    UNIQUEID: 'UNIQUEIDENTIFIER', XML: 'NVARCHAR(4000)', JSON: 'NVARCHAR(4000)',
+  },
+};
+
+/** Type names that mean something different on one platform than in the shared table below. */
+const TO_LOGICAL_OVERRIDE: Partial<Record<Platform, Record<string, string>>> = {
+  bigquery: { TIMESTAMP: 'TIMESTAMPTZ', BYTES: 'VARBINARY', BIGNUMERIC: 'DECIMAL' },
+  databricks: { TIMESTAMP: 'TIMESTAMPTZ', FLOAT: 'REAL' },
 };
 
 /** Platform (or alias) type name -> logical type. Shared across platforms. */
@@ -94,6 +136,7 @@ const TO_LOGICAL: Record<string, string> = {
   BLOB: 'BLOB', TINYBLOB: 'BLOB', MEDIUMBLOB: 'BLOB', LONGBLOB: 'BLOB', BYTEA: 'BLOB',
   IMAGE: 'BLOB', 'LONG RAW': 'BLOB', UNIQUEIDENTIFIER: 'UNIQUEID', UUID: 'UNIQUEID',
   XML: 'XML', XMLTYPE: 'XML', JSON: 'JSON', JSONB: 'JSON', VARIANT: 'JSON', OBJECT: 'JSON',
+  INT64: 'BIGINT', FLOAT64: 'DOUBLE', BYTES: 'VARBINARY', VARBYTE: 'VARBINARY', SUPER: 'JSON',
 };
 
 const ORACLE_INT: Record<number, string> = { 1: 'BOOLEAN', 3: 'TINYINT', 5: 'SMALLINT', 10: 'INTEGER', 19: 'BIGINT' };
@@ -138,7 +181,9 @@ export function toLogicalType(t: TypeRef, platform: Platform): TypeRef {
   if (platform === 'oracle' && base === 'NUMBER' && t.length !== undefined && !t.scale && ORACLE_INT[t.length]) {
     return { dataType: ORACLE_INT[t.length] };
   }
-  const logical = TO_LOGICAL[base];
+  // A sized STRING (BigQuery) is a VARCHAR; an unsized one is unbounded text.
+  if (base === 'STRING' && t.length !== undefined && t.length !== MAX) return { dataType: 'VARCHAR', length: t.length };
+  const logical = TO_LOGICAL_OVERRIDE[platform]?.[base] ?? TO_LOGICAL[base];
   if (!logical) return { dataType: t.dataType, length: t.length, scale: t.scale };
   const arity = LOGICAL_TYPES[logical];
   if (arity === 0 || t.length === undefined || t.length === MAX) return { dataType: logical };

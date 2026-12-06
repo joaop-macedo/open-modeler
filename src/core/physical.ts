@@ -2,8 +2,9 @@ import type { DataModel, Entity, Id, ModelDocument, ModelKind, Platform, Relatio
 import { convertType } from './datatypes';
 import { DEFAULT_DISPLAY, findFreeSpot, intersects, layoutEntities, measureEntity, type Rect } from './layout';
 import { createModel, fkAttrIds, mainSubmodel, submodelEntities, syncForeignKeys } from './model';
-import { applyNaming } from './naming';
-import { uid, uniqueName } from './util';
+import { applyNaming, logicalName } from './naming';
+import { applySubtypeStrategy, type SubtypeStrategy } from './subtypes';
+import { clone, uid, uniqueName } from './util';
 
 /**
  * Derives a new model from an existing one:
@@ -11,15 +12,36 @@ import { uid, uniqueName } from './util';
  * associative tables), physical -> physical (other platform) or physical -> logical.
  * Every generated object keeps a link (sourceId) to the object it came from.
  */
+export interface DeriveOptions {
+  /** How subtype clusters become tables (physical targets only). Default: one table per entity. */
+  subtypes?: SubtypeStrategy;
+  /** Receives explanations of anything that could not be carried over. */
+  notes?: string[];
+}
+
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{(\w+)\}/g, (m, key: string) => values[key] ?? m);
+
 export function deriveModel(
-  doc: ModelDocument, src: DataModel, kind: ModelKind, platform: Platform | undefined, name: string,
+  doc: ModelDocument, source: DataModel, kind: ModelKind, platform: Platform | undefined, name: string, options: DeriveOptions = {},
 ): DataModel {
+  let src = source;
+  let origin = new Map<Id, Id>();
+  if (kind === 'physical' && source.clusters?.length && options.subtypes && options.subtypes !== 'tables') {
+    src = clone(source);
+    const res = applySubtypeStrategy(src, options.subtypes);
+    origin = res.origin;
+    options.notes?.push(...res.notes);
+  }
+  const ns = doc.naming;
   const target = createModel(kind, name, platform);
   const targetPlatform = target.platform;
   target.notation = src.notation;
-  target.sourceModelId = src.id;
+  target.sourceModelId = source.id;
   const toPhysicalNames = src.kind !== 'physical' && kind === 'physical';
-  const rename = (n: string) => (toPhysicalNames ? applyNaming(n, doc.naming) : n);
+  const toLogicalNames = src.kind === 'physical' && kind !== 'physical';
+  const rename = (n: string) => (toPhysicalNames ? applyNaming(n, ns) : toLogicalNames ? logicalName(n, ns) : n);
+  const tableName = (n: string) => (toPhysicalNames && ns.tablePrefix ? ns.tablePrefix + rename(n) : rename(n));
   const eMap = new Map<Id, Id>();
   const aMap = new Map<Id, Id>();
   const tableNames: string[] = [];
@@ -29,8 +51,9 @@ export function deriveModel(
     const ne: Entity = {
       id: uid(),
       kind: e.kind,
-      name: uniqueName(rename(e.name), tableNames, '_'),
+      name: uniqueName(tableName(e.name), tableNames, '_'),
       schema: e.schema,
+      storage: kind === 'physical' ? e.storage : undefined,
       definition: e.definition,
       note: e.note,
       viewSql: e.viewSql,
@@ -53,7 +76,7 @@ export function deriveModel(
           scale: t.scale,
           identity: kind === 'physical' ? a.identity : undefined,
           tags: a.tags ? [...a.tags] : undefined,
-          sourceId: a.id,
+          sourceId: origin.get(a.id) ?? a.id,
         };
         colNames.push(na.name);
         aMap.set(a.id, na.id);
@@ -61,9 +84,12 @@ export function deriveModel(
       }),
       indexes: [],
     };
+    if (toPhysicalNames && ns.pkTemplate) ne.pkName = fill(ns.pkTemplate, { table: ne.name });
     ne.indexes = e.indexes.map((ix) => ({
       id: uid(),
-      name: rename(ix.name),
+      name: toPhysicalNames && ns.ixTemplate
+        ? fill(ns.ixTemplate, { table: ne.name, columns: ix.attributeIds.map((x) => ne.attributes.find((a) => a.sourceId === (origin.get(x) ?? x))?.name ?? '').filter(Boolean).join('_') })
+        : rename(ix.name),
       unique: ix.unique,
       attributeIds: ix.attributeIds.map((x) => aMap.get(x)!).filter(Boolean),
     }));
@@ -104,7 +130,7 @@ export function deriveModel(
       const assoc: Entity = {
         id: uid(),
         kind: 'table',
-        name: uniqueName(rename(`${parent.name} ${child.name}`), tableNames, '_'),
+        name: uniqueName(tableName(`${parent.name} ${child.name}`), tableNames, '_'),
         attributes: [],
         indexes: [],
         definition: `Associative table resolving the many-to-many relationship "${r.name}".`,
@@ -138,10 +164,12 @@ export function deriveModel(
       pushRel(mk(childId, target.entities.find((e) => e.id === childId)!.name));
       continue;
     }
+    const nameOf = (id: Id) => target.entities.find((e) => e.id === id)?.name ?? '';
     pushRel({
       ...r,
       id: uid(),
-      name: toPhysicalNames ? rename(r.name) : r.name,
+      clusterId: undefined,
+      name: toPhysicalNames ? (ns.fkTemplate ? fill(ns.fkTemplate, { child: nameOf(childId), parent: nameOf(parentId) }) : rename(r.name)) : r.name,
       parentId,
       childId,
       sourceId: r.id,
@@ -149,6 +177,17 @@ export function deriveModel(
         .map((p) => ({ ...p, parentAttrId: aMap.get(p.parentAttrId)!, childAttrId: aMap.get(p.childAttrId)! }))
         .filter((p) => p.parentAttrId && p.childAttrId),
     });
+  }
+  // Clusters survive between conceptual and logical models; a physical model has only tables.
+  if (kind !== 'physical' && src.clusters?.length) {
+    target.clusters = [];
+    for (const c of src.clusters) {
+      const supertypeId = eMap.get(c.supertypeId);
+      if (!supertypeId) continue;
+      const nc = { id: uid(), supertypeId, complete: c.complete, exclusive: c.exclusive, discriminatorAttrId: c.discriminatorAttrId ? aMap.get(c.discriminatorAttrId) : undefined };
+      target.clusters.push(nc);
+      for (const r of target.relationships) if (src.relationships.find((x) => x.id === r.sourceId)?.clusterId === c.id) r.clusterId = nc.id;
+    }
   }
   if (!mainSubmodel(target)) throw new Error('derived model has no main submodel');
   syncForeignKeys(target);

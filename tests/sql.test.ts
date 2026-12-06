@@ -4,7 +4,19 @@ import type { DataModel, Entity } from '../src/core/types';
 import { PLATFORMS } from '../src/core/types';
 import { applyOps, compareModels, describeOp, opsToSql } from '../src/core/compare';
 import { formatType } from '../src/core/datatypes';
-import { generateDDL } from '../src/core/ddl';
+import { DIALECT, generateDDL } from '../src/core/ddl';
+import type { DiffOp } from '../src/core/compare';
+import type { Platform } from '../src/core/types';
+
+/** Differences that are expected after a round trip because the platform cannot express the object. */
+function cannotExpress(platform: Platform, op: DiffOp): boolean {
+  const d = DIALECT[platform];
+  if (op.kind === 'addIndex') return d.indexes === 'none' ? !op.index.unique || d.uniqueConstraint === null : false;
+  if (op.kind === 'addFK') return d.fk === 'none';
+  if (op.kind === 'addCheck') return d.checks === 'none';
+  if (op.kind === 'alterColumn') return d.identity === null && op.changes.length === 1 && op.changes[0] === 'identity';
+  return false;
+}
 import { parseDocument, serializeDocument } from '../src/core/io';
 import { autoLayout, computeRoutes, intersects, layoutEntities, measureEntity, DEFAULT_DISPLAY } from '../src/core/layout';
 import { fkAttrIds } from '../src/core/model';
@@ -96,18 +108,21 @@ describe('round trip: model -> DDL -> reverse engineer -> compare', () => {
       const { phys } = samplePhysical(platform);
       const ddl = generateDDL(phys, { dropFirst: true });
       const back = importSql(ddl, platform, 'back');
-      expect(back.warnings).toEqual(platform === 'snowflake' ? [] : []);
+      expect(back.warnings).toEqual([]);
+      const d = DIALECT[platform];
       expect(back.tables).toBe(phys.entities.filter((e) => e.kind === 'table').length);
       expect(back.views).toBe(1);
-      const ops = compareModels(phys, back.model).filter(
-        // Snowflake has no non-unique indexes, so that one index is legitimately absent.
-        (op) => !(platform === 'snowflake' && op.kind === 'addIndex' && !op.index.unique),
-      );
+      const ops = compareModels(phys, back.model).filter((op) => !cannotExpress(platform, op));
       expect(ops.map(describeOp)).toEqual([]);
-      // definitions survive too
-      expect(c(t(back.model, 'CUSTOMER'), 'EMAIL_ADDRESS').definition).toBe("Customer's primary e-mail");
-      expect(c(t(back.model, 'CUSTOMER'), 'CUSTOMER_ID').identity).toBe(true);
+      // definitions survive too, wherever the platform can store them
+      expect(c(t(back.model, 'CUSTOMER'), 'EMAIL_ADDRESS').definition).toBe(d.comments === 'none' ? undefined : "Customer's primary e-mail");
+      expect(t(back.model, 'CUSTOMER').definition).toBe(d.comments === 'none' ? undefined : 'A person or organization that places orders.');
+      expect(!!c(t(back.model, 'CUSTOMER'), 'CUSTOMER_ID').identity).toBe(d.identity !== null);
       expect(t(back.model, 'V_OPEN_ORDERS').viewSql).toContain("ORDER_STATUS = 'NEW'");
+      if (d.fk === 'none') {
+        expect(back.model.relationships).toHaveLength(0);
+        return;
+      }
       // relationship semantics are recovered from the keys
       const rel = (child: string, parent: string) =>
         back.model.relationships.find((r) => r.childId === t(back.model, child).id && r.parentId === t(back.model, parent).id)!;
@@ -305,7 +320,7 @@ describe('compare, alter script and merge', () => {
       expect(text).toContain('CUSTOMER.CREATED_DATE: NULL -> NOT NULL');
       expect(text).toContain('SUPPLIER: drop column LEGACY_CODE');
       expect(text).toContain('SUPPLIER_PRODUCT: add foreign key');
-      expect(ops).toHaveLength(platform === 'snowflake' ? 8 : 8);
+      expect(ops).toHaveLength(8);
       const alter = opsToSql(ops, platform);
       save(`alter_${platform}.sql`, alter);
       expect(alter).toContain('CREATE TABLE SUPPLIER_PRODUCT');

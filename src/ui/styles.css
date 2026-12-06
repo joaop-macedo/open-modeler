@@ -179,3 +179,7 @@ textarea.code { white-space: pre; background: #f9fafc; }
 .h3 { font-weight: 700; margin-top: 4px; }
 input[type="color"] { padding: 0; width: 34px; height: 26px; }
 table.grid td select { min-width: 110px; }
+.issues li { display: flex; align-items: center; gap: 8px; }
+.issues li > .link { flex: 1; }
+.rule-level { font-size: 12px; padding: 1px 2px; color: var(--muted); }
+details > summary { cursor: pointer; color: var(--muted); padding: 2px 0; }

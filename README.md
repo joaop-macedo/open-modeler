@@ -1,4 +1,4 @@
-# Modeler 0.2
+# Modeler 0.3
 
 A data modeling tool in the style of ER/Studio Data Architect: conceptual, logical and physical models, forward
 and reverse engineering, compare and merge, plus governance (glossary, classification, stewardship, lineage).
@@ -13,28 +13,30 @@ or its `.dm1` file format.
 - **App:** open `dist/index.html` (shipped as `Modeler.html`) in Chrome or Edge.
 - **Command line:** `node dist-cli/modeler.mjs help` (shipped as `modeler.mjs`; needs Node 18+, no other dependency).
 - **Develop:** `npm install`, `npm run dev`. **Verify:** `npm test`, `npm run build`, `bash scripts/test_cli.sh`,
-  `python e2e/smoke.py && python e2e/smoke2.py && python e2e/smoke3.py`, `python scripts/check_sql.py tests/out`.
+  `python e2e/smoke.py` to `smoke4.py`, `python scripts/check_sql.py tests/out`.
 
-## New in 0.2
+## New in 0.3
 
 | Area | What was added |
 |---|---|
-| Model tiers | Conceptual models; conceptual -> logical -> physical generation, one logical to many physical |
-| Dimensional / Data Vault | Entity roles (fact, dimension, bridge, hub, link, satellite, reference, staging) with diagram badge and structure rules |
-| Constraints | Check constraints: edited, generated, reverse engineered (not on Snowflake, which has none) |
-| Deployment | Pre- and post-deployment SQL hooks per physical model |
-| Reverse engineering | Relationship inference from column names when a script declares no foreign keys |
-| Baselines | Frozen snapshots of a model; Compare diffs the live model against any baseline, renames included |
-| Business glossary | Terms with definition, synonyms, hierarchy, steward; bound to entities and attributes; usage list |
-| Classification | Tag catalogue (PII, PHI, PCI, ...) with colours; markers on the diagram; in search, report and exports |
-| Stewardship | Data owner and steward per entity; rule: classified data needs an owner |
-| Lineage | Source-to-target mappings with transformation text; lineage and impact view across models, any depth; where-used |
-| Validation | Unindexed foreign keys with one-click fix, circular dependencies, identifiers that need quoting, role rules |
-| Search | One search across all models: names, definitions, tags, business terms |
-| Exports | Data dictionary CSV, mapping specification CSV, JSON Schema, dbt `schema.yml` |
-| CI/CD | `modeler` command line: `validate`, `ddl`, `diff`, `drift`, `import`, `export`, with exit codes for pipelines |
+| Supertype / subtype | Subtype clusters (complete/incomplete, exclusive/inclusive, discriminator) with a diagram symbol and a Subtype tool. Physical generation as one table per entity, roll-up (one table + discriminator) or roll-down (one table per subtype) |
+| Platforms | Google BigQuery, Amazon Redshift, Databricks (Delta Lake), Azure Synapse dedicated SQL pool: types, DDL, reverse engineering, ALTER scripts. Nine platforms in total, driven by one capability table (`DIALECT` in `src/core/ddl.ts`) |
+| Notations | Barker and UML class style, next to IE and IDEF1X |
+| Schema objects | Sequences, materialized views, functions, procedures, triggers, synonyms, grants and schemas as SQL statements, generated in dependency order and reverse engineered where statement ends are unambiguous |
+| Storage | Free-text storage clause per table (partitioning, clustering, tablespace) |
+| Compare | Views and check constraints are now compared, scripted and merged |
+| Naming | Table prefix; name templates for primary keys, foreign keys and indexes; physical names translated back to business names when a logical model is generated |
+| Validation | Every rule can be switched off or given another severity per document; identity and foreign-key support checked per platform; subtype rules |
+| Layout | Circular and grid arrangements |
+| Automation | `modeler run script.mjs model.dmj`: your own JavaScript against the model, with the engine's functions as API |
 
-Everything from 0.1 is unchanged: see the feature list at the end.
+Team features (shared repository, check-in/out, roles, approvals, portal, SSO) are out of scope by decision: this is a single-user tool.
+
+## New in 0.2
+
+Conceptual models; entity roles for dimensional and Data Vault designs; check constraints; deployment hooks;
+relationship inference; baselines; business glossary; classification tags; owner and steward; source-to-target
+mappings with lineage and impact; validation fixes; global search; CSV, JSON Schema and dbt exports; command line.
 
 ## Command line
 
@@ -49,39 +51,44 @@ modeler export model.dmj --format dbt --model Warehouse --out schema.yml
 
 Model files are plain, deterministic JSON, so they diff and merge in git.
 
-## Requirement coverage
+## What is still missing
 
-Status of the nine requirement areas. "Needs a server" means it cannot be built inside an offline single-file
-app and belongs to a separate backend phase.
-
-| # | Area | Done | Not done |
-|---|---|---|---|
-| 1 | Modeling and diagram engine | Three tiers, IE and IDEF1X, core relational constructs, M:N resolution, views, indexes, PK/FK/unique/check/default, roles for dimensional and Data Vault, submodels, display levels, hierarchical layout, overview, colours, 5,000-table performance | Barker and UML notations; supertype/subtype; SCD handling; triggers, procedures, sequences, tablespaces, partitioning, synonyms, grants; materialized views; index types beyond unique/non-unique; NoSQL and nested structures; DB2, Teradata, HANA, BigQuery, Redshift, Databricks, Synapse; other layout styles; manual line routing; annotations |
-| 2 | Forward / reverse / compare | DDL with object selection, dependency order, drops, quoting, hooks; reverse from DDL with FK inference; model-to-model, model-to-DDL and model-to-baseline compare; per-change selection; ALTER script; merge | Live database connections and direct execution (needs a server or native shell); JSON/Avro/dbt import; constraint naming templates; storage clauses; views and check constraints in Compare |
-| 3 | Data dictionary and naming | Domains with propagation; abbreviation dictionary, casing, separator, length limit; reserved-word and identifier validation | Reference values, user-defined types, business rules, attachments; domain check constraints; class words, prefixes and suffixes; physical-to-logical name translation |
-| 4 | Lineage and impact | Entity- and column-level mappings with transformation text; lineage across models; where-used; STM export to CSV | Graphical lineage diagram; join/filter/aggregation as structured fields; data quality assertions |
-| 5 | Governance and quality | Glossary with bindings; classification tags with diagram overlay; owner and steward; validation with severities and one automatic fix | Formulas on terms; retention and masking policies as structured data; accountability directory; user-configurable rule sets; normalization analysis |
-| 6 | Repository and DevOps | Git-friendly file format; command line for DDL, drift and lint; local baselines with diff | Multi-user repository, check-in/out, locking, RBAC, approvals, REST/GraphQL API, web portal (all need a server) |
-| 7 | Business architecture | — | BPMN, CRUD matrices |
-| 8 | Extensibility and reporting | HTML report, CSV dictionary, SVG and PNG diagrams, JSON Schema and dbt export | Scripting API and macros; erwin, PowerDesigner, `.dm1`, XMI, OpenAPI, Avro, Protobuf bridges; catalog connectors; PDF/DOCX; report templates |
-| 9 | Non-functional | 5,000 entities usable; global search; no network, strict CSP, validated input | SSO, audit log, encryption at rest, SaaS and container deployment (need a server) |
+- **Live database connections and direct execution.** A browser page cannot open database connections; this needs a
+  native helper and real servers to test against. Reverse engineering and drift checks work from DDL scripts.
+- **Platforms:** DB2, Teradata and SAP HANA (no parser here to check their syntax against), Microsoft Fabric Warehouse.
+- **Structures:** NoSQL and nested types (JSON, Avro, Parquet, MongoDB); slowly changing dimension handling; index
+  types beyond unique / non-unique; structured partitioning and grants (free text only).
+- **Imports and bridges:** JSON Schema, Avro, dbt, erwin, PowerDesigner, `.dm1`, XMI, OpenAPI, Protobuf; catalog connectors.
+- **Dictionary:** reference values, user-defined types, business rules, attachments, class words.
+- **Lineage and governance:** graphical lineage diagram, structured join/filter rules, data quality assertions,
+  retention and masking policies as structured data, normalization analysis.
+- **Other:** BPMN and CRUD matrices; in-app macro recorder; PDF/DOCX output and report templates; diagram annotations,
+  manual line routing, force-directed layout.
+- **Known limits:** procedures, functions and triggers are not imported from Oracle or MySQL scripts (their end cannot
+  be determined; the importer says so). Roll-down drops foreign keys that pointed at the removed supertype and reports it.
+  A drift check against a real database dump can show false differences for views and checks, because servers rewrite
+  that SQL text.
 
 ## Verification status
 
-- **Unit tests (57, vitest):** everything from 0.1 plus conceptual derivation, check constraints on all five platforms
-  (generate, reverse engineer, compare), hooks, inference, validation fixes, lineage and impact, baselines,
-  exporters including CSV formula-injection escaping, and file compatibility with hostile governance content.
-- **Round trip per platform:** model -> DDL -> reverse engineer -> compare reports zero differences on all five.
-- **SQL syntax:** 17 generated scripts parse in sqlglot for their dialect; PostgreSQL output also parses in pglast.
-- **Command line:** 16 checks on the built script, exit codes included.
-- **Browser (Playwright, Chrome, `file://`, CSP on):** 32 workflow steps in three passes, zero console errors, zero
-  network requests. A file written by the real 0.1 build opens in 0.2.
-- **Performance (headless Chrome, software rendering):** 1,000 tables import + layout + render in about 0.5 s,
+- **Unit tests (81, vitest):** key propagation, type mapping, naming, generation, DDL, reverse engineering, compare,
+  ALTER and merge, governance, exports, subtype strategies, schema objects, rule settings, layouts, file validation.
+- **Round trip on all nine platforms:** model -> DDL -> reverse engineer -> compare reports no difference other than
+  what the platform cannot express (for example indexes on BigQuery, foreign keys on Synapse).
+- **SQL syntax:** 48 generated scripts parse in sqlglot for their dialect; PostgreSQL output also parses in pglast.
+  Synapse is checked with the T-SQL grammar after removing `NOT ENFORCED`, which that grammar does not know; the
+  keyword placement follows Microsoft's documentation.
+- **Command line:** 19 checks on the built script, exit codes and scripting included.
+- **Browser (Playwright, Chrome, `file://`, CSP on):** 42 workflow steps in four passes, zero console errors, zero
+  network requests. Files written by the real 0.1 and 0.2 builds open in 0.3.
+- **Performance (headless Chrome, software rendering):** 1,000 tables import + layout + render in about 0.55 s,
   pan and drag at about 60 fps.
 
-Not verified: no script was executed against a live database server. Oracle `ALTER TABLE ... MODIFY` is not
-understood by sqlglot, so that statement shape is unchecked. The dbt `schema.yml` was not run through dbt.
-Not tested on Windows, Edge or Firefox. Review generated SQL before running it.
+Not verified: no script was executed against a live database on any platform. Oracle `ALTER TABLE ... MODIFY` and
+the Synapse statements `RENAME OBJECT` and `sp_rename` are not understood by the parser used and are unchecked.
+The Databricks table feature `delta.feature.allowColumnDefaults` and the BigQuery column option order come from
+vendor documentation and memory, not from a run. The dbt `schema.yml` was not run through dbt. Not tested on
+Windows, Edge or Firefox. Review generated SQL before running it.
 
 ## Security
 
@@ -100,6 +107,7 @@ Not tested on Windows, Edge or Firefox. Review generated SQL before running it.
 ```
 src/core/      pure TypeScript, no DOM, unit-tested; shared by the app and the command line
   types.ts model.ts datatypes.ts naming.ts physical.ts      document model, key propagation, types, derivation
+  subtypes.ts                                               subtype clusters, roll-up and roll-down
   ddl.ts sqlimport.ts infer.ts compare.ts                   forward, reverse, inference, diff/ALTER/merge
   validate.ts governance.ts exporters.ts report.ts          rules and fixes, lineage and impact, exports
   layout.ts io.ts sample.ts                                 metrics/routing/auto layout, strict file parser
@@ -109,8 +117,8 @@ cli/           command line entry point
 tests/ e2e/ scripts/    vitest suites, Playwright passes, CSP step, SQL checker, CLI test
 ```
 
-File format: `.dmj`, JSON (`format: "modeler-dm"`, `version: 1`). 0.2 adds optional fields only; 0.1 files open
-unchanged. A 0.2 file opened in 0.1 loses the new fields on save.
+File format: `.dmj`, JSON (`format: "modeler-dm"`, `version: 1`). Later versions add optional fields only; 0.1 and
+0.2 files open unchanged. A newer file opened in an older version loses the new fields on save.
 
 ## 0.1 feature list
 

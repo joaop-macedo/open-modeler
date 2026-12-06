@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { DataModel, Entity } from '../src/core/types';
 import { PLATFORMS } from '../src/core/types';
 import { compareModels, describeOp } from '../src/core/compare';
-import { generateDDL } from '../src/core/ddl';
+import { DIALECT, generateDDL } from '../src/core/ddl';
 import { csvCell, dbtSchemaYaml, dictionaryCsv, jsonSchema, stmCsv } from '../src/core/exporters';
 import { lineageEdges, termUsage, traceLineage, whereUsed } from '../src/core/governance';
 import { inferRelationships } from '../src/core/infer';
@@ -65,19 +65,24 @@ describe('check constraints and deployment hooks', () => {
       writeFileSync(new URL(`checks_${platform}.sql`, OUT), ddl);
       expect(ddl.indexOf('SELECT 1;')).toBeLessThan(ddl.indexOf('CREATE TABLE'));
       expect(ddl.trimEnd().endsWith('SELECT 2;')).toBe(true);
-      if (platform === 'snowflake') {
+      if (DIALECT[platform].checks === 'none') {
         expect(ddl).not.toContain('CHECK (');
         expect(ddl).toContain('check constraint(s) on ORDER_LINE skipped');
-        expect(validateModel(phys).some((i) => i.message.includes('not supported on snowflake'))).toBe(true);
+        expect(validateModel(phys).some((i) => i.message.includes(`not supported on ${platform}`))).toBe(true);
         return;
       }
       expect(ddl).toContain("CONSTRAINT CK_CUSTOMER_EMAIL CHECK (EMAIL_ADDRESS LIKE '%@%')");
       expect(ddl).toContain('CONSTRAINT CK_LINE_QTY CHECK (QTY > 0 AND (LINE_AMT >= 0))');
+      // Delta Lake adds checks after the table exists
+      if (platform === 'databricks') expect(ddl).toContain('ALTER TABLE ORDER_LINE ADD CONSTRAINT CK_LINE_QTY CHECK');
       const back = importSql(ddl, platform);
       expect(back.warnings).toEqual([]);
       expect(t(back.model, 'ORDER_LINE').checks).toEqual([expect.objectContaining({ name: 'CK_LINE_QTY', expression: 'QTY > 0 AND (LINE_AMT >= 0)' })]);
       expect(t(back.model, 'CUSTOMER').checks![0].expression).toBe("EMAIL_ADDRESS LIKE '%@%'");
-      expect(compareModels(phys, back.model).map(describeOp)).toEqual([]);
+      const d = DIALECT[platform];
+      const lost = (op: ReturnType<typeof compareModels>[number]) =>
+        (op.kind === 'addFK' && d.fk === 'none') || (op.kind === 'addIndex' && d.indexes === 'none' && (!op.index.unique || d.uniqueConstraint === null));
+      expect(compareModels(phys, back.model).filter((op) => !lost(op)).map(describeOp)).toEqual([]);
     });
   }
 

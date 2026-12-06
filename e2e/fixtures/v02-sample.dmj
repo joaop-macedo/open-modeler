@@ -1,0 +1,910 @@
+{
+ "format": "modeler-dm",
+ "version": 1,
+ "name": "Sales Sample",
+ "models": [
+  {
+   "id": "4b5x406t550c0l2q",
+   "name": "Logical",
+   "kind": "logical",
+   "notation": "ie",
+   "entities": [
+    {
+     "id": "5k6c6t1e5n2h5p21",
+     "kind": "table",
+     "name": "Customer",
+     "definition": "A person or organization that places orders.",
+     "attributes": [
+      {
+       "id": "1h1w0c5n3l6o6j54",
+       "name": "Customer ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "6g3p5s4q3f4p4s69",
+       "name": "Customer Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 100
+      },
+      {
+       "id": "503w3r0u0t1g1e4g",
+       "name": "Email Address",
+       "dataType": "VARCHAR",
+       "nullable": true,
+       "isPK": false,
+       "length": 255
+      },
+      {
+       "id": "014p0q5a2t394f29",
+       "name": "Created Date",
+       "dataType": "DATETIME",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "0p4u3420266n0z6z",
+     "kind": "table",
+     "name": "Sales Order",
+     "definition": "A request by a customer to buy products.",
+     "attributes": [
+      {
+       "id": "2n2u3e0v0h3i0c1a",
+       "name": "Order Number",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "1k0j0w6z0c0v2006",
+       "name": "Order Date",
+       "dataType": "DATE",
+       "nullable": false,
+       "isPK": false
+      },
+      {
+       "id": "364i17305p0d2h6i",
+       "name": "Order Status",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 20,
+       "defaultValue": "'NEW'"
+      },
+      {
+       "id": "64493w5z461f6m66",
+       "name": "Customer ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "4w6x6i2l2t1b080v",
+     "kind": "table",
+     "name": "Category",
+     "definition": "A grouping of products. Categories can be nested.",
+     "attributes": [
+      {
+       "id": "3h671w0d4u466a0r",
+       "name": "Category ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "1f3i37576m6o5s2q",
+       "name": "Category Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 80
+      },
+      {
+       "id": "501d026d300e1o3m",
+       "name": "Parent_Category ID",
+       "dataType": "INTEGER",
+       "nullable": true,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "5s6s442d6w2b1f24",
+     "kind": "table",
+     "name": "Product",
+     "definition": "An item offered for sale.",
+     "attributes": [
+      {
+       "id": "0o5a4q0s1a5u724f",
+       "name": "Product ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "3z210u0q4o3u305f",
+       "name": "Product Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 120
+      },
+      {
+       "id": "5w3d134j63160h2j",
+       "name": "Unit Price",
+       "dataType": "DECIMAL",
+       "nullable": false,
+       "isPK": false,
+       "length": 10,
+       "scale": 2
+      },
+      {
+       "id": "2m3s3p62586l5q0v",
+       "name": "Product Description",
+       "dataType": "TEXT",
+       "nullable": true,
+       "isPK": false
+      },
+      {
+       "id": "1h04012g18191k00",
+       "name": "Category ID",
+       "dataType": "INTEGER",
+       "nullable": true,
+       "isPK": false
+      }
+     ],
+     "indexes": [
+      {
+       "id": "4t321q3t6n4u696x",
+       "name": "AK Product Name",
+       "unique": true,
+       "attributeIds": [
+        "3z210u0q4o3u305f"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "23206h4s0o6g1f73",
+     "kind": "table",
+     "name": "Order Line",
+     "definition": "One product on one order.",
+     "attributes": [
+      {
+       "id": "333t671d4f5g5a40",
+       "name": "Line Number",
+       "dataType": "SMALLINT",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "2n2s5i27121j6m1r",
+       "name": "Order Number",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "0z283i1x292g6c10",
+       "name": "Quantity",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false,
+       "defaultValue": "1"
+      },
+      {
+       "id": "676v2b215l0q0s37",
+       "name": "Line Amount",
+       "dataType": "DECIMAL",
+       "nullable": false,
+       "isPK": false,
+       "length": 12,
+       "scale": 2
+      },
+      {
+       "id": "012s4m4g5b0p0e6v",
+       "name": "Product ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "5l0c422h734l6p4w",
+     "kind": "table",
+     "name": "Supplier",
+     "definition": "A company that supplies products.",
+     "attributes": [
+      {
+       "id": "365n34345639580n",
+       "name": "Supplier ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "5u1l3r6549015126",
+       "name": "Supplier Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 100
+      }
+     ],
+     "indexes": []
+    }
+   ],
+   "relationships": [
+    {
+     "id": "451s6s5o3w5g4m2a",
+     "name": "Customer_Sales Order",
+     "parentId": "5k6c6t1e5n2h5p21",
+     "childId": "0p4u3420266n0z6z",
+     "type": "non-identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "1h1w0c5n3l6o6j54",
+       "childAttrId": "64493w5z461f6m66",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "places"
+    },
+    {
+     "id": "3u6p120s5q07141n",
+     "name": "Sales Order_Order Line",
+     "parentId": "0p4u3420266n0z6z",
+     "childId": "23206h4s0o6g1f73",
+     "type": "identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "2n2u3e0v0h3i0c1a",
+       "childAttrId": "2n2s5i27121j6m1r",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "contains"
+    },
+    {
+     "id": "5i6y453w076b245n",
+     "name": "Product_Order Line",
+     "parentId": "5s6s442d6w2b1f24",
+     "childId": "23206h4s0o6g1f73",
+     "type": "non-identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "0o5a4q0s1a5u724f",
+       "childAttrId": "012s4m4g5b0p0e6v",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "is ordered on"
+    },
+    {
+     "id": "145b443j1p0w6m31",
+     "name": "Category_Product",
+     "parentId": "4w6x6i2l2t1b080v",
+     "childId": "5s6s442d6w2b1f24",
+     "type": "non-identifying",
+     "optional": true,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "3h671w0d4u466a0r",
+       "childAttrId": "1h04012g18191k00",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "classifies"
+    },
+    {
+     "id": "59000b5n0v3s2i3l",
+     "name": "Category_Category",
+     "parentId": "4w6x6i2l2t1b080v",
+     "childId": "4w6x6i2l2t1b080v",
+     "type": "non-identifying",
+     "optional": true,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "3h671w0d4u466a0r",
+       "childAttrId": "501d026d300e1o3m",
+       "migrated": true,
+       "roleNamed": true
+      }
+     ],
+     "verbPhrase": "is parent of"
+    },
+    {
+     "id": "3i603s4j6a0d0235",
+     "name": "Supplier_Product",
+     "parentId": "5l0c422h734l6p4w",
+     "childId": "5s6s442d6w2b1f24",
+     "type": "many-to-many",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [],
+     "verbPhrase": "supplies"
+    }
+   ],
+   "submodels": [
+    {
+     "id": "6l5q564q142k5j32",
+     "name": "Main Model",
+     "isMain": true,
+     "entityIds": [],
+     "positions": {
+      "5k6c6t1e5n2h5p21": {
+       "x": 40,
+       "y": 40
+      },
+      "4w6x6i2l2t1b080v": {
+       "x": 320,
+       "y": 40
+      },
+      "5l0c422h734l6p4w": {
+       "x": 630,
+       "y": 40
+      },
+      "0p4u3420266n0z6z": {
+       "x": 180,
+       "y": 230
+      },
+      "5s6s442d6w2b1f24": {
+       "x": 460,
+       "y": 230
+      },
+      "23206h4s0o6g1f73": {
+       "x": 330,
+       "y": 440
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "5d2e1j031m231l5l",
+   "name": "Logical @ 2026-12-06 07:03",
+   "kind": "logical",
+   "notation": "ie",
+   "entities": [
+    {
+     "id": "5k6c6t1e5n2h5p21",
+     "kind": "table",
+     "name": "Customer",
+     "definition": "A person or organization that places orders.",
+     "attributes": [
+      {
+       "id": "1h1w0c5n3l6o6j54",
+       "name": "Customer ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "6g3p5s4q3f4p4s69",
+       "name": "Customer Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 100
+      },
+      {
+       "id": "503w3r0u0t1g1e4g",
+       "name": "Email Address",
+       "dataType": "VARCHAR",
+       "nullable": true,
+       "isPK": false,
+       "length": 255
+      },
+      {
+       "id": "014p0q5a2t394f29",
+       "name": "Created Date",
+       "dataType": "DATETIME",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "0p4u3420266n0z6z",
+     "kind": "table",
+     "name": "Sales Order",
+     "definition": "A request by a customer to buy products.",
+     "attributes": [
+      {
+       "id": "2n2u3e0v0h3i0c1a",
+       "name": "Order Number",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "1k0j0w6z0c0v2006",
+       "name": "Order Date",
+       "dataType": "DATE",
+       "nullable": false,
+       "isPK": false
+      },
+      {
+       "id": "364i17305p0d2h6i",
+       "name": "Order Status",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 20,
+       "defaultValue": "'NEW'"
+      },
+      {
+       "id": "64493w5z461f6m66",
+       "name": "Customer ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "4w6x6i2l2t1b080v",
+     "kind": "table",
+     "name": "Category",
+     "definition": "A grouping of products. Categories can be nested.",
+     "attributes": [
+      {
+       "id": "3h671w0d4u466a0r",
+       "name": "Category ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "1f3i37576m6o5s2q",
+       "name": "Category Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 80
+      },
+      {
+       "id": "501d026d300e1o3m",
+       "name": "Parent_Category ID",
+       "dataType": "INTEGER",
+       "nullable": true,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "5s6s442d6w2b1f24",
+     "kind": "table",
+     "name": "Product",
+     "definition": "An item offered for sale.",
+     "attributes": [
+      {
+       "id": "0o5a4q0s1a5u724f",
+       "name": "Product ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "3z210u0q4o3u305f",
+       "name": "Product Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 120
+      },
+      {
+       "id": "5w3d134j63160h2j",
+       "name": "Unit Price",
+       "dataType": "DECIMAL",
+       "nullable": false,
+       "isPK": false,
+       "length": 10,
+       "scale": 2
+      },
+      {
+       "id": "2m3s3p62586l5q0v",
+       "name": "Product Description",
+       "dataType": "TEXT",
+       "nullable": true,
+       "isPK": false
+      },
+      {
+       "id": "1h04012g18191k00",
+       "name": "Category ID",
+       "dataType": "INTEGER",
+       "nullable": true,
+       "isPK": false
+      }
+     ],
+     "indexes": [
+      {
+       "id": "4t321q3t6n4u696x",
+       "name": "AK Product Name",
+       "unique": true,
+       "attributeIds": [
+        "3z210u0q4o3u305f"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "23206h4s0o6g1f73",
+     "kind": "table",
+     "name": "Order Line",
+     "definition": "One product on one order.",
+     "attributes": [
+      {
+       "id": "333t671d4f5g5a40",
+       "name": "Line Number",
+       "dataType": "SMALLINT",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "2n2s5i27121j6m1r",
+       "name": "Order Number",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "0z283i1x292g6c10",
+       "name": "Quantity",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false,
+       "defaultValue": "1"
+      },
+      {
+       "id": "676v2b215l0q0s37",
+       "name": "Line Amount",
+       "dataType": "DECIMAL",
+       "nullable": false,
+       "isPK": false,
+       "length": 12,
+       "scale": 2
+      },
+      {
+       "id": "012s4m4g5b0p0e6v",
+       "name": "Product ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": false
+      }
+     ],
+     "indexes": []
+    },
+    {
+     "id": "5l0c422h734l6p4w",
+     "kind": "table",
+     "name": "Supplier",
+     "definition": "A company that supplies products.",
+     "attributes": [
+      {
+       "id": "365n34345639580n",
+       "name": "Supplier ID",
+       "dataType": "INTEGER",
+       "nullable": false,
+       "isPK": true
+      },
+      {
+       "id": "5u1l3r6549015126",
+       "name": "Supplier Name",
+       "dataType": "VARCHAR",
+       "nullable": false,
+       "isPK": false,
+       "length": 100
+      }
+     ],
+     "indexes": []
+    }
+   ],
+   "relationships": [
+    {
+     "id": "451s6s5o3w5g4m2a",
+     "name": "Customer_Sales Order",
+     "parentId": "5k6c6t1e5n2h5p21",
+     "childId": "0p4u3420266n0z6z",
+     "type": "non-identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "1h1w0c5n3l6o6j54",
+       "childAttrId": "64493w5z461f6m66",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "places"
+    },
+    {
+     "id": "3u6p120s5q07141n",
+     "name": "Sales Order_Order Line",
+     "parentId": "0p4u3420266n0z6z",
+     "childId": "23206h4s0o6g1f73",
+     "type": "identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "2n2u3e0v0h3i0c1a",
+       "childAttrId": "2n2s5i27121j6m1r",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "contains"
+    },
+    {
+     "id": "5i6y453w076b245n",
+     "name": "Product_Order Line",
+     "parentId": "5s6s442d6w2b1f24",
+     "childId": "23206h4s0o6g1f73",
+     "type": "non-identifying",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "0o5a4q0s1a5u724f",
+       "childAttrId": "012s4m4g5b0p0e6v",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "is ordered on"
+    },
+    {
+     "id": "145b443j1p0w6m31",
+     "name": "Category_Product",
+     "parentId": "4w6x6i2l2t1b080v",
+     "childId": "5s6s442d6w2b1f24",
+     "type": "non-identifying",
+     "optional": true,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "3h671w0d4u466a0r",
+       "childAttrId": "1h04012g18191k00",
+       "migrated": true,
+       "roleNamed": false
+      }
+     ],
+     "verbPhrase": "classifies"
+    },
+    {
+     "id": "59000b5n0v3s2i3l",
+     "name": "Category_Category",
+     "parentId": "4w6x6i2l2t1b080v",
+     "childId": "4w6x6i2l2t1b080v",
+     "type": "non-identifying",
+     "optional": true,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [
+      {
+       "parentAttrId": "3h671w0d4u466a0r",
+       "childAttrId": "501d026d300e1o3m",
+       "migrated": true,
+       "roleNamed": true
+      }
+     ],
+     "verbPhrase": "is parent of"
+    },
+    {
+     "id": "3i603s4j6a0d0235",
+     "name": "Supplier_Product",
+     "parentId": "5l0c422h734l6p4w",
+     "childId": "5s6s442d6w2b1f24",
+     "type": "many-to-many",
+     "optional": false,
+     "cardinality": "zero-or-more",
+     "onDelete": "NO ACTION",
+     "onUpdate": "NO ACTION",
+     "pairs": [],
+     "verbPhrase": "supplies"
+    }
+   ],
+   "submodels": [
+    {
+     "id": "1b1y1y5y5e6p0g0p",
+     "name": "Main Model",
+     "isMain": true,
+     "entityIds": [],
+     "positions": {
+      "5k6c6t1e5n2h5p21": {
+       "x": 40,
+       "y": 40
+      },
+      "4w6x6i2l2t1b080v": {
+       "x": 320,
+       "y": 40
+      },
+      "5l0c422h734l6p4w": {
+       "x": 630,
+       "y": 40
+      },
+      "0p4u3420266n0z6z": {
+       "x": 180,
+       "y": 230
+      },
+      "5s6s442d6w2b1f24": {
+       "x": 460,
+       "y": 230
+      },
+      "23206h4s0o6g1f73": {
+       "x": 330,
+       "y": 440
+      }
+     }
+    }
+   ],
+   "baselineOf": "4b5x406t550c0l2q",
+   "baselineAt": "2026-12-06T10:03:38.115Z"
+  }
+ ],
+ "domains": [
+  {
+   "id": "0n6n2j725q613s5s",
+   "name": "ID",
+   "dataType": "INTEGER",
+   "nullable": false,
+   "definition": "Surrogate identifier"
+  },
+  {
+   "id": "376m6f3n461i5y46",
+   "name": "Name",
+   "dataType": "VARCHAR",
+   "length": 100,
+   "nullable": false
+  },
+  {
+   "id": "1d3p5c574b2w234d",
+   "name": "Description",
+   "dataType": "VARCHAR",
+   "length": 500,
+   "nullable": true
+  },
+  {
+   "id": "1t5u02535p2a1z4q",
+   "name": "Amount",
+   "dataType": "DECIMAL",
+   "length": 18,
+   "scale": 2,
+   "nullable": true
+  },
+  {
+   "id": "024c3d361f6q694x",
+   "name": "Flag",
+   "dataType": "BOOLEAN",
+   "nullable": false,
+   "defaultValue": "0"
+  },
+  {
+   "id": "4t1a3s40030w1j73",
+   "name": "Timestamp",
+   "dataType": "DATETIME",
+   "nullable": true
+  }
+ ],
+ "naming": {
+  "case": "upper",
+  "separator": "_",
+  "maxLength": 0,
+  "abbreviations": [
+   {
+    "word": "Number",
+    "abbr": "NUM"
+   },
+   {
+    "word": "Description",
+    "abbr": "DESC"
+   },
+   {
+    "word": "Quantity",
+    "abbr": "QTY"
+   },
+   {
+    "word": "Amount",
+    "abbr": "AMT"
+   },
+   {
+    "word": "Identifier",
+    "abbr": "ID"
+   }
+  ]
+ },
+ "glossary": [
+  {
+   "id": "040b2y28650c5t44",
+   "name": "New term"
+  }
+ ],
+ "tags": [
+  {
+   "name": "PII",
+   "color": "#dc2626",
+   "description": "Personally identifiable information"
+  },
+  {
+   "name": "Sensitive PII",
+   "color": "#9f1239",
+   "description": "Special-category personal data (GDPR art. 9, LGPD art. 11)"
+  },
+  {
+   "name": "PHI",
+   "color": "#c026d3",
+   "description": "Protected health information (HIPAA)"
+  },
+  {
+   "name": "PCI",
+   "color": "#ea580c",
+   "description": "Payment card data (PCI-DSS)"
+  },
+  {
+   "name": "Confidential",
+   "color": "#ca8a04",
+   "description": "Internal confidential data"
+  },
+  {
+   "name": "Masked",
+   "color": "#0891b2",
+   "description": "Must be masked or tokenized outside production"
+  },
+  {
+   "name": "Public",
+   "color": "#16a34a",
+   "description": "Approved for public release"
+  }
+ ],
+ "mappings": []
+}

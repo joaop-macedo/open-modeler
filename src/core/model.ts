@@ -214,6 +214,23 @@ export function syncForeignKeys(model: DataModel): void {
   if (model.relationships.some((r) => !ents.has(r.parentId) || !ents.has(r.childId))) {
     model.relationships = model.relationships.filter((r) => ents.has(r.parentId) && ents.has(r.childId));
   }
+  if (model.clusters) {
+    // Subtype links must be identifying relationships out of their cluster's supertype.
+    const clusters = new Map(model.clusters.map((c) => [c.id, c]));
+    for (const r of model.relationships) {
+      if (!r.clusterId) continue;
+      const c = clusters.get(r.clusterId);
+      if (!c || c.supertypeId !== r.parentId || r.type !== 'identifying' || model.kind === 'physical') r.clusterId = undefined;
+    }
+    const used = new Set(model.relationships.map((r) => r.clusterId));
+    if (model.clusters.some((c) => !ents.has(c.supertypeId) || !used.has(c.id))) {
+      model.clusters = model.clusters.filter((c) => ents.has(c.supertypeId) && used.has(c.id));
+    }
+    for (const c of model.clusters) {
+      if (c.discriminatorAttrId && !ents.get(c.supertypeId)!.attributes.some((a) => a.id === c.discriminatorAttrId)) c.discriminatorAttrId = undefined;
+    }
+    if (!model.clusters.length) model.clusters = undefined;
+  }
   const maxPass = model.entities.length + 3;
   for (let pass = 0; pass < maxPass; pass++) {
     let changed = false;

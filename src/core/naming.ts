@@ -20,3 +20,12 @@ export function applyNaming(name: string, ns: NamingStandards): string {
   if (ns.maxLength > 0 && out.length > ns.maxLength) out = out.slice(0, ns.maxLength);
   return out || name;
 }
+
+/** Turns a physical name back into a business name: CUST_ORDER_NUM -> "Customer Order Number". */
+export function logicalName(name: string, ns: NamingStandards): string {
+  const full = new Map(ns.abbreviations.map((a) => [a.abbr.toLowerCase(), a.word]));
+  let base = name;
+  if (ns.tablePrefix && base.toLowerCase().startsWith(ns.tablePrefix.toLowerCase())) base = base.slice(ns.tablePrefix.length);
+  const words = splitWords(base).map((w) => full.get(w.toLowerCase()) ?? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+  return words.join(' ') || name;
+}

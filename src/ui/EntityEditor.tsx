@@ -364,6 +364,11 @@ export function EntityEditor({ id }: { id: Id }) {
             <span>Classification</span>
             <TagChips all={tagDefs} value={draft.tags} onChange={(tags) => edit((d) => void (d.tags = tags))} />
           </div>
+          {physical && !view && (
+            <Field label="Storage clause (after the column list: partitioning, clustering, tablespace...)" wide>
+              <input className="mono" value={draft.storage ?? ''} maxLength={8000} placeholder="e.g. PARTITION BY DATE(created_at)" data-testid="entity-storage" onChange={(e) => edit((d) => void (d.storage = e.target.value || undefined))} />
+            </Field>
+          )}
           <div className="field">
             <span>Header color</span>
             <div className="swatches">

@@ -14,6 +14,8 @@ export interface DisplayOptions {
   level: DisplayLevel;
   showTypes: boolean;
   showNulls: boolean;
+  /** Barker notation: prefix attributes with # (key), * (mandatory) or o (optional). */
+  attrMarks?: boolean;
 }
 
 export const DEFAULT_DISPLAY: DisplayOptions = { level: 'all', showTypes: true, showNulls: false };
@@ -63,7 +65,8 @@ export interface EntityLayout {
   nullX: number;
 }
 
-export const attrLabel = (a: Attribute, fk: boolean): string => (fk ? `${a.name} (FK)` : a.name);
+export const attrLabel = (a: Attribute, fk: boolean, marks = false): string =>
+  (marks ? (a.isPK ? '# ' : a.nullable ? 'o ' : '* ') : '') + (fk ? `${a.name} (FK)` : a.name);
 
 export function measureEntity(e: Entity, fkIds: Set<Id>, d: DisplayOptions): EntityLayout {
   const title = e.schema ? `${e.schema}.${e.name}` : e.name;
@@ -73,7 +76,7 @@ export function measureEntity(e: Entity, fkIds: Set<Id>, d: DisplayOptions): Ent
   let nameW = 0;
   let typeW = 0;
   for (const a of attrs) {
-    nameW = Math.max(nameW, textWidth(attrLabel(a, fkIds.has(a.id))));
+    nameW = Math.max(nameW, textWidth(attrLabel(a, fkIds.has(a.id), d.attrMarks), a.isPK));
     if (d.showTypes) typeW = Math.max(typeW, textWidth(formatType(a)));
   }
   const nullW = d.showNulls && attrs.length ? textWidth('NOT NULL') : 0;
@@ -379,11 +382,71 @@ export function autoLayout(nodes: LayoutNode[], edges: [Id, Id][], origin: Point
 
 /** Convenience: lay out a set of entities using their measured sizes. */
 export function layoutEntities(
-  entities: Entity[], rels: Relationship[], fkIds: Set<Id>, display: DisplayOptions = DEFAULT_DISPLAY,
+  entities: Entity[], rels: Relationship[], fkIds: Set<Id>, display: DisplayOptions = DEFAULT_DISPLAY, style: LayoutStyle = 'hierarchical',
 ): Record<Id, Point> {
   const nodes = entities.map((e) => {
     const l = measureEntity(e, fkIds, display);
     return { id: e.id, w: l.w, h: l.h };
   });
-  return autoLayout(nodes, rels.map((r) => [r.parentId, r.childId] as [Id, Id]));
+  const edges = rels.map((r) => [r.parentId, r.childId] as [Id, Id]);
+  if (style === 'circular') return circularLayout(nodes, edges);
+  if (style === 'grid') return gridLayout(nodes);
+  return autoLayout(nodes, edges);
+}
+
+export type LayoutStyle = 'hierarchical' | 'circular' | 'grid';
+
+/** Entities on a circle, most connected first so related ones tend to sit together. */
+export function circularLayout(nodes: LayoutNode[], edges: [Id, Id][], origin: Point = { x: 40, y: 40 }): Record<Id, Point> {
+  const pos: Record<Id, Point> = {};
+  if (!nodes.length) return pos;
+  // Order by a walk over the graph so neighbours end up adjacent on the circle.
+  const adj = new Map<Id, Id[]>();
+  for (const [a, b] of edges) {
+    adj.set(a, [...(adj.get(a) ?? []), b]);
+    adj.set(b, [...(adj.get(b) ?? []), a]);
+  }
+  const order: LayoutNode[] = [];
+  const seen = new Set<Id>();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const start of [...nodes].sort((a, b) => (adj.get(b.id)?.length ?? 0) - (adj.get(a.id)?.length ?? 0))) {
+    const stack = [start.id];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id) || !byId.has(id)) continue;
+      seen.add(id);
+      order.push(byId.get(id)!);
+      for (const n of adj.get(id) ?? []) if (!seen.has(n)) stack.push(n);
+    }
+  }
+  const perimeter = order.reduce((s, n) => s + Math.max(n.w, n.h) + 60, 0);
+  const radius = Math.max(160, perimeter / (2 * Math.PI));
+  const maxW = order.reduce((m, n) => Math.max(m, n.w), 0);
+  const maxH = order.reduce((m, n) => Math.max(m, n.h), 0);
+  order.forEach((n, i) => {
+    const angle = (2 * Math.PI * i) / order.length - Math.PI / 2;
+    pos[n.id] = {
+      x: Math.round((origin.x + maxW / 2 + radius + radius * Math.cos(angle) - n.w / 2) / 10) * 10,
+      y: Math.round((origin.y + maxH / 2 + radius + radius * Math.sin(angle) - n.h / 2) / 10) * 10,
+    };
+  });
+  return pos;
+}
+
+/** Entities in rows of equal column width, in their current order. */
+export function gridLayout(nodes: LayoutNode[], origin: Point = { x: 40, y: 40 }): Record<Id, Point> {
+  const pos: Record<Id, Point> = {};
+  const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length * 1.5)));
+  const cellW = nodes.reduce((m, n) => Math.max(m, n.w), 0) + 60;
+  let y = origin.y;
+  let rowH = 0;
+  nodes.forEach((n, i) => {
+    if (i > 0 && i % cols === 0) {
+      y += rowH + 60;
+      rowH = 0;
+    }
+    pos[n.id] = { x: Math.round((origin.x + (i % cols) * cellW) / 10) * 10, y: Math.round(y / 10) * 10 };
+    rowH = Math.max(rowH, n.h);
+  });
+  return pos;
 }

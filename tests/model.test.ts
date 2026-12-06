@@ -244,8 +244,12 @@ describe('naming standards and physical generation', () => {
     const customer = phys.entities.find((e) => e.name === 'CUSTOMER')!;
     expect(formatType(col(customer, 'CUSTOMER_NAME')!)).toBe('VARCHAR2(100)');
     expect(formatType(col(customer, 'CUSTOMER_ID')!)).toBe('NUMBER(10)');
+    // physical names are translated back into business names through the abbreviation list
     const logical = deriveModel(doc, phys, 'logical', undefined, 'L2');
-    expect(formatType(col(logical.entities.find((e) => e.name === 'CUSTOMER')!, 'CUSTOMER_ID')!)).toBe('INTEGER');
+    const backCustomer = logical.entities.find((e) => e.name === 'Customer')!;
+    expect(formatType(col(backCustomer, 'Customer Identifier')!)).toBe('INTEGER');
+    expect(logical.entities.map((e) => e.name)).toContain('Order Line');
+    expect(col(logical.entities.find((e) => e.name === 'Order Line')!, 'Order Number')).toBeTruthy();
   });
 
   it('pushes domain changes to bound attributes', () => {

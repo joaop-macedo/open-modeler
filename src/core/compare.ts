@@ -1,8 +1,8 @@
 import type { Attribute, DataModel, Entity, Id, Platform, Relationship } from './types';
 import { convertType, formatType, sameType } from './datatypes';
 import {
-  addFkSql, columnDef, createIndexSql, createTable, dropTableSql, fkInfo, indexInfo, pkName, Script, Sql,
-  type FkInfo, type IndexInfo, type Named,
+  addCheckSql, addFkSql, columnDef, createIndexSql, createTable, createViewSql, dropTableSql, dropViewSql, fkInfo,
+  indexInfo, pkName, Script, Sql, viewBody, type FkInfo, type IndexInfo, type Named,
 } from './ddl';
 import { deleteEntities, mainSubmodel, syncForeignKeys } from './model';
 import { clone, lc, uid, uniqueName } from './util';
@@ -23,11 +23,16 @@ export type DiffOp =
   | { kind: 'addIndex'; table: Named; index: IndexInfo }
   | { kind: 'dropIndex'; table: Named; index: IndexInfo }
   | { kind: 'addFK'; fk: FkInfo }
-  | { kind: 'dropFK'; fk: FkInfo };
+  | { kind: 'dropFK'; fk: FkInfo }
+  | { kind: 'addCheck'; table: Named; name: string; expression: string }
+  | { kind: 'dropCheck'; table: Named; name: string; expression: string }
+  | { kind: 'addView'; view: Entity }
+  | { kind: 'replaceView'; view: Entity }
+  | { kind: 'dropView'; table: Named };
 
 const PHASES: DiffOp['kind'][] = [
-  'dropFK', 'dropIndex', 'dropTable', 'renameTable', 'renameColumn', 'addTable', 'addColumn',
-  'alterColumn', 'changePK', 'dropColumn', 'addIndex', 'addFK',
+  'dropFK', 'dropCheck', 'dropIndex', 'dropView', 'dropTable', 'renameTable', 'renameColumn', 'addTable', 'addColumn',
+  'alterColumn', 'changePK', 'dropColumn', 'addIndex', 'addCheck', 'addFK', 'addView', 'replaceView',
 ];
 
 export function sortOps(ops: DiffOp[]): DiffOp[] {
@@ -55,6 +60,11 @@ export function describeOp(op: DiffOp): string {
     case 'dropIndex': return `${op.table.name}: drop index ${op.index.name} (${op.index.cols.join(', ')})`;
     case 'addFK': return `${op.fk.child.name}: add foreign key ${op.fk.name} (${op.fk.childCols.join(', ')}) -> ${op.fk.parent.name}`;
     case 'dropFK': return `${op.fk.child.name}: drop foreign key ${op.fk.name} (${op.fk.childCols.join(', ')}) -> ${op.fk.parent.name}`;
+    case 'addCheck': return `${op.table.name}: add check ${op.name} (${op.expression})`;
+    case 'dropCheck': return `${op.table.name}: drop check ${op.name} (${op.expression})`;
+    case 'addView': return `Create view ${op.view.name}`;
+    case 'replaceView': return `Replace view ${op.view.name} (SQL changed)`;
+    case 'dropView': return `Drop view ${op.table.name}`;
   }
 }
 
@@ -94,6 +104,7 @@ function matchUp<T extends Linked>(src: T[], tgt: T[]): { pairs: [T, T, boolean]
   return { pairs, onlySrc, onlyTgt: tgt.filter((t) => !used.has(t)) };
 }
 
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase();
 const fkSig = (fk: FkInfo): string =>
   lc(`${fk.child.name}(${fk.childCols.join(',')})>${fk.parent.name}(${fk.parentCols.join(',')})`);
 const ixSig = (ix: IndexInfo): string => lc(`${ix.unique ? 'u' : 'i'}(${ix.cols.join(',')})`);
@@ -198,6 +209,19 @@ export function compareModels(source: DataModel, target: DataModel, rename: (nam
     const srcSigs = new Set(srcIx.map(ixSig));
     for (const ix of srcIx) if (ix.cols.length && !tgtSigs.has(ixSig(ix))) ops.push({ kind: 'addIndex', table: after, index: ix });
     for (const ix of tgtIx) if (ix.cols.length && !srcSigs.has(ixSig(ix))) ops.push({ kind: 'dropIndex', table: after, index: ix });
+    // Check constraints, matched by expression (names are often system-generated).
+    const srcChecks = new Set((s.checks ?? []).map((c) => squash(c.expression)));
+    const tgtChecks = new Set((t.checks ?? []).map((c) => squash(c.expression)));
+    for (const c of s.checks ?? []) if (!tgtChecks.has(squash(c.expression))) ops.push({ kind: 'addCheck', table: after, name: c.name, expression: c.expression });
+    for (const c of t.checks ?? []) if (!srcChecks.has(squash(c.expression))) ops.push({ kind: 'dropCheck', table: after, name: c.name, expression: c.expression });
+  }
+
+  // Views, matched by name and compared by their SQL text.
+  const views = matchUp(source.entities.filter((e) => e.kind === 'view'), target.entities.filter((e) => e.kind === 'view'));
+  for (const v of views.onlySrc) ops.push({ kind: 'addView', view: v });
+  for (const v of views.onlyTgt) ops.push({ kind: 'dropView', table: { schema: v.schema, name: v.name } });
+  for (const [sv, tv] of views.pairs) {
+    if (squash(viewBody(sv)) !== squash(viewBody(tv))) ops.push({ kind: 'replaceView', view: { ...sv, name: tv.name, schema: tv.schema } });
   }
 
   // Foreign keys, compared by signature in target-side names.
@@ -262,34 +286,55 @@ function alterColumnSql(sql: Sql, op: Extract<DiffOp, { kind: 'alterColumn' }>, 
   const type = formatType(op.to);
   const has = (x: 'type' | 'null' | 'default' | 'identity') => op.changes.includes(x);
   const nullSql = op.to.nullable ? 'NULL' : 'NOT NULL';
-  if (has('identity')) script.comment(`${op.table.name}.${op.to.name}: identity change must be applied manually (column rebuild).`);
-  if (p === 'sqlserver') {
-    if (has('type') || has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${type} ${nullSql}`);
-    if (has('default')) {
-      if (op.from.defaultValue) script.comment(`${op.table.name}.${op.to.name}: drop the existing default constraint first (its name is system-generated).`);
-      if (op.to.defaultValue) script.add(`ALTER TABLE ${t} ADD DEFAULT ${op.to.defaultValue} FOR ${c}`);
+  const where = `${op.table.name}.${op.to.name}`;
+  if (has('identity')) script.comment(`${where}: identity change must be applied manually (column rebuild).`);
+  switch (p) {
+    case 'sqlserver':
+    case 'synapse':
+      if (has('type') || has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${type} ${nullSql}`);
+      if (has('default')) {
+        if (op.from.defaultValue) script.comment(`${where}: drop the existing default constraint first (its name is system-generated).`);
+        if (op.to.defaultValue) script.add(`ALTER TABLE ${t} ADD DEFAULT ${op.to.defaultValue} FOR ${c}`);
+      }
+      break;
+    case 'postgres':
+      if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+      if (has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
+      if (has('default')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : 'DROP DEFAULT'}`);
+      break;
+    case 'mysql':
+      script.add(`ALTER TABLE ${t} MODIFY COLUMN ${columnDef(sql, op.to)}`);
+      break;
+    case 'oracle': {
+      const parts = [c];
+      if (has('type')) parts.push(type);
+      if (has('default')) parts.push(`DEFAULT ${op.to.defaultValue ?? 'NULL'}`);
+      if (has('null')) parts.push(nullSql);
+      if (parts.length > 1) script.add(`ALTER TABLE ${t} MODIFY (${parts.join(' ')})`);
+      break;
     }
-  } else if (p === 'postgres') {
-    if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
-    if (has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
-    if (has('default')) {
-      script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : 'DROP DEFAULT'}`);
-    }
-  } else if (p === 'mysql') {
-    script.add(`ALTER TABLE ${t} MODIFY COLUMN ${columnDef(sql, op.to)}`);
-  } else if (p === 'oracle') {
-    const parts = [c];
-    if (has('type')) parts.push(type);
-    if (has('default')) parts.push(`DEFAULT ${op.to.defaultValue ?? 'NULL'}`);
-    if (has('null')) parts.push(nullSql);
-    if (parts.length > 1) script.add(`ALTER TABLE ${t} MODIFY (${parts.join(' ')})`);
-  } else {
-    if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DATA TYPE ${type}`);
-    if (has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
-    if (has('default')) {
-      if (op.to.defaultValue) script.comment(`${op.table.name}.${op.to.name}: Snowflake cannot change a column default in place (wanted: ${op.to.defaultValue}).`);
-      else script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} DROP DEFAULT`);
-    }
+    case 'snowflake':
+    case 'bigquery':
+      if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DATA TYPE ${type}`);
+      if (has('null')) {
+        if (p === 'bigquery' && !op.to.nullable) script.comment(`${where}: BigQuery cannot make an existing column NOT NULL; recreate the table.`);
+        else script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
+      }
+      if (has('default')) {
+        if (!op.to.defaultValue) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} DROP DEFAULT`);
+        else if (p === 'bigquery') script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} SET DEFAULT ${op.to.defaultValue}`);
+        else script.comment(`${where}: Snowflake cannot change a column default in place (wanted: ${op.to.defaultValue}).`);
+      }
+      break;
+    case 'redshift':
+      if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+      if (has('null') || has('default')) script.comment(`${where}: Redshift cannot change nullability or default in place; add a new column, copy, drop, rename.`);
+      break;
+    case 'databricks':
+      if (has('type')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${type}`);
+      if (has('null')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.nullable ? 'DROP' : 'SET'} NOT NULL`);
+      if (has('default')) script.add(`ALTER TABLE ${t} ALTER COLUMN ${c} ${op.to.defaultValue ? `SET DEFAULT ${op.to.defaultValue}` : 'DROP DEFAULT'}`);
+      break;
   }
 }
 
@@ -298,43 +343,57 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
   const sql = new Sql(platform, quoteAll);
   const script = new Script(platform);
   const p = platform;
+  const d = sql.d;
+  const tsql = p === 'sqlserver' || p === 'synapse';
+  const dotted = (n: Named) => `${n.schema ? n.schema + '.' : ''}${n.name}`;
   script.comment(`Alter script (${platform}), ${ops.length} change(s). Review before running.`);
   for (const op of sortOps(ops)) {
     switch (op.kind) {
       case 'dropFK':
-        script.add(`ALTER TABLE ${sql.qn(op.fk.child)} DROP ${p === 'mysql' ? 'FOREIGN KEY' : 'CONSTRAINT'} ${sql.q(op.fk.name)}`);
+        if (d.fk === 'none') script.comment(`Foreign key ${op.fk.name}: ${platform} has no foreign key constraints.`);
+        else script.add(`ALTER TABLE ${sql.qn(op.fk.child)} DROP ${p === 'mysql' ? 'FOREIGN KEY' : 'CONSTRAINT'} ${sql.q(op.fk.name)}`);
+        break;
+      case 'dropCheck':
+        if (d.checks === 'none') script.comment(`Check ${op.name} on ${op.table.name}: ${platform} has no check constraints.`);
+        else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP ${p === 'mysql' ? 'CHECK' : 'CONSTRAINT'} ${sql.q(op.name)}`);
         break;
       case 'dropIndex':
-        if (p === 'snowflake') {
-          if (op.index.unique) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.index.name)}`);
-        } else if (p === 'sqlserver' || p === 'mysql') {
-          script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
+        if (d.indexes === 'full' || (d.indexes === 'non-unique' && !op.index.unique)) {
+          if (tsql || p === 'mysql') script.add(`DROP INDEX ${sql.q(op.index.name)} ON ${sql.qn(op.table)}`);
+          else script.add(`DROP INDEX ${op.table.schema ? sql.q(op.table.schema) + '.' : ''}${sql.q(op.index.name)}`);
+        } else if (op.index.unique && d.uniqueConstraint !== null) {
+          script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.index.name)}`);
         } else {
-          script.add(`DROP INDEX ${op.table.schema ? sql.q(op.table.schema) + '.' : ''}${sql.q(op.index.name)}`);
+          script.comment(`Index ${op.index.name} on ${op.table.name}: not supported on ${platform}, nothing to drop.`);
         }
+        break;
+      case 'dropView':
+        script.add(dropViewSql(sql, op.table));
         break;
       case 'dropTable':
         script.add(dropTableSql(sql, op.table));
         break;
       case 'renameTable':
-        if (p === 'sqlserver') script.add(`EXEC sp_rename ${sql.str(`${op.table.schema ? op.table.schema + '.' : ''}${op.table.name}`)}, ${sql.str(op.newName)}`);
+        if (p === 'sqlserver') script.add(`EXEC sp_rename ${sql.str(dotted(op.table))}, ${sql.str(op.newName)}`);
+        else if (p === 'synapse') script.add(`RENAME OBJECT ${sql.qn(op.table)} TO ${sql.q(op.newName)}`);
         else if (p === 'mysql') script.add(`RENAME TABLE ${sql.qn(op.table)} TO ${sql.qn({ schema: op.table.schema, name: op.newName })}`);
         else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME TO ${sql.q(op.newName)}`);
         break;
       case 'renameColumn':
-        if (p === 'sqlserver') {
-          script.add(`EXEC sp_rename ${sql.str(`${op.table.schema ? op.table.schema + '.' : ''}${op.table.name}.${op.column}`)}, ${sql.str(op.newName)}, N'COLUMN'`);
-        } else {
-          script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME COLUMN ${sql.q(op.column)} TO ${sql.q(op.newName)}`);
-        }
+        if (tsql) script.add(`EXEC sp_rename ${sql.str(`${dotted(op.table)}.${op.column}`)}, ${sql.str(op.newName)}, N'COLUMN'`);
+        else script.add(`ALTER TABLE ${sql.qn(op.table)} RENAME COLUMN ${sql.q(op.column)} TO ${sql.q(op.newName)}`);
         break;
       case 'addTable':
-        if (op.entity.attributes.length) script.add(createTable(sql, op.entity));
-        else script.comment(`Table ${op.entity.name} has no columns and was skipped.`);
+        if (!op.entity.attributes.length) {
+          script.comment(`Table ${op.entity.name} has no columns and was skipped.`);
+          break;
+        }
+        script.add(createTable(sql, op.entity));
+        if (d.checks === 'alter') for (const c of op.entity.checks ?? []) script.add(addCheckSql(sql, op.entity, c.name, c.expression)!);
         break;
       case 'addColumn': {
         const def = columnDef(sql, op.column);
-        if (p === 'sqlserver') script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
+        if (tsql) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${def}`);
         else if (p === 'oracle') script.add(`ALTER TABLE ${sql.qn(op.table)} ADD (${def})`);
         else script.add(`ALTER TABLE ${sql.qn(op.table)} ADD COLUMN ${def}`);
         break;
@@ -344,12 +403,10 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
         break;
       case 'changePK':
         if (op.from.length) {
-          if (p === 'mysql' || p === 'oracle' || p === 'snowflake') script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
+          if (['mysql', 'oracle', 'snowflake', 'bigquery', 'databricks'].includes(p)) script.add(`ALTER TABLE ${sql.qn(op.table)} DROP PRIMARY KEY`);
           else script.add(`ALTER TABLE ${sql.qn(op.table)} DROP CONSTRAINT ${sql.q(op.pkName)}`);
         }
-        if (op.to.length) {
-          script.add(`ALTER TABLE ${sql.qn(op.table)} ADD CONSTRAINT ${sql.q(`PK_${op.table.name}`)} PRIMARY KEY (${sql.cols(op.to)})`);
-        }
+        if (op.to.length) script.add(`ALTER TABLE ${sql.qn(op.table)} ADD ${d.pk(sql.q(`PK_${op.table.name}`), sql.cols(op.to))}`);
         break;
       case 'dropColumn':
         script.add(`ALTER TABLE ${sql.qn(op.table)} DROP COLUMN ${sql.q(op.column)}`);
@@ -360,8 +417,24 @@ export function opsToSql(ops: DiffOp[], platform: Platform, quoteAll = false): s
         else script.comment(`Index ${op.index.name} on ${op.table.name} skipped: not supported on ${platform}.`);
         break;
       }
-      case 'addFK':
-        script.add(addFkSql(sql, op.fk));
+      case 'addCheck': {
+        const stmt = addCheckSql(sql, op.table, op.name, op.expression);
+        if (stmt) script.add(stmt);
+        else script.comment(`Check ${op.name} on ${op.table.name} skipped: not supported on ${platform}.`);
+        break;
+      }
+      case 'addFK': {
+        const stmt = addFkSql(sql, op.fk);
+        if (stmt) script.add(stmt);
+        else script.comment(`Foreign key ${op.fk.name} skipped: ${platform} has no foreign key constraints.`);
+        break;
+      }
+      case 'addView':
+        script.add(createViewSql(sql, op.view));
+        break;
+      case 'replaceView':
+        script.add(dropViewSql(sql, op.view));
+        script.add(createViewSql(sql, op.view));
         break;
     }
   }
@@ -496,6 +569,36 @@ export function applyOps(target: DataModel, ops: DiffOp[]): void {
             });
           }
         }
+        break;
+      }
+      case 'addCheck': {
+        const e = table(op.table);
+        if (e) e.checks = [...(e.checks ?? []), { id: uid(), name: uniqueName(op.name, (e.checks ?? []).map((c) => c.name), '_'), expression: op.expression }];
+        break;
+      }
+      case 'dropCheck': {
+        const e = table(op.table);
+        if (e?.checks) {
+          e.checks = e.checks.filter((c) => squash(c.expression) !== squash(op.expression));
+          if (!e.checks.length) e.checks = undefined;
+        }
+        break;
+      }
+      case 'dropView': {
+        const v = target.entities.find((e) => e.kind === 'view' && lc(e.name) === lc(op.table.name));
+        if (v) deleteEntities(target, [v.id]);
+        break;
+      }
+      case 'addView': {
+        const v: Entity = { ...clone(op.view), id: uid(), name: uniqueName(op.view.name, target.entities.map((x) => x.name), '_') };
+        target.entities.push(v);
+        main.positions[v.id] = { x: 40 + (slot % 5) * 280, y: baseY + Math.floor(slot / 5) * 260 };
+        slot++;
+        break;
+      }
+      case 'replaceView': {
+        const v = target.entities.find((e) => e.kind === 'view' && lc(e.name) === lc(op.view.name));
+        if (v) v.viewSql = op.view.viewSql;
         break;
       }
       case 'addFK': {
