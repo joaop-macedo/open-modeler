@@ -1,10 +1,10 @@
 import { memo, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Annotation, DataModel, Entity, Id, Notation, Point, Relationship, Submodel, SubtypeCluster } from '../core/types';
+import type { Annotation, DataModel, Entity, EntityGroup, Id, Notation, Point, Relationship, Submodel, SubtypeCluster } from '../core/types';
 import { ENTITY_ROLES } from '../core/types';
 import { formatType } from '../core/datatypes';
 import {
-  attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD, wrapText,
+  attrLabel, boundsOf, computeRoutes, FONT_FAMILY, FONT_SIZE, HEADER_H, intersects, measureEntity, PAD, textWidth, wrapText,
   type DisplayOptions, type EntityLayout, type Rect, type Route, type Side,
 } from '../core/layout';
 import { dependentEntityIds, fkAttrIds, mainSubmodel, submodelEntities } from '../core/model';
@@ -366,7 +366,34 @@ export interface Scene {
   routes: Map<Id, Route>;
   dependents: Set<Id>;
   notes: Annotation[];
+  groups: GroupShape[];
 }
+
+/** A business data object drawn around its members: a dashed frame and a title tab. */
+export interface GroupShape {
+  group: EntityGroup;
+  rect: Rect;
+  members: Id[];
+}
+
+const GROUP_TAB = 22;
+const GROUP_PAD = 16;
+
+export const GroupBox = memo(function GroupBox({ shape, selected }: { shape: GroupShape; selected: boolean }) {
+  const c = shape.group.color ?? '#0f766e';
+  const r = shape.rect;
+  const tab = Math.min(r.w, textWidth(shape.group.name, true) + 20);
+  return (
+    <g>
+      <rect x={r.x} y={r.y} width={r.w} height={r.h} rx={6} fill={c} fillOpacity={0.05} stroke={c} strokeWidth={selected ? 2 : 1.2} strokeDasharray="6 3" pointerEvents="none" />
+      <g data-gid={shape.group.id} style={{ cursor: 'move' }}>
+        <title>{shape.group.description ? `${shape.group.name}: ${shape.group.description}` : shape.group.name}</title>
+        <rect x={r.x} y={r.y} width={tab} height={GROUP_TAB} rx={4} fill={c} />
+        <text x={r.x + 10} y={r.y + 15} fill="#ffffff" fontWeight={600}>{shape.group.name}</text>
+      </g>
+    </g>
+  );
+});
 
 const NOTE_FILL = '#fef9c3';
 const NOTE_LINE = 15;
@@ -419,8 +446,32 @@ export function buildScene(
   );
   return {
     entities, rels, layouts, rects, routes: computeRoutes(rels, rects, bends), dependents: dependentEntityIds(model),
-    clusters: clusterShapes(model, rects), notes,
+    clusters: clusterShapes(model, rects), notes, groups: groupShapes(model, rects),
   };
+}
+
+function groupShapes(model: DataModel, rects: Map<Id, Rect>): GroupShape[] {
+  const groups: GroupShape[] = [];
+  for (const g of model.groups ?? []) {
+    const members = g.entityIds.filter((id) => rects.has(id));
+    const b = boundsOf(members.map((id) => rects.get(id)!));
+    if (!b) continue;
+    groups.push({ group: g, members, rect: { x: b.x - GROUP_PAD, y: b.y - GROUP_PAD - GROUP_TAB, w: b.w + 2 * GROUP_PAD, h: b.h + 2 * GROUP_PAD + GROUP_TAB } });
+  }
+  return groups;
+}
+
+/**
+ * The scene while boxes are dragged: the moved boxes shifted, lines and frames re-routed. Box
+ * layouts (text measuring) are reused from the scene at rest, so a drag costs no more than routing.
+ */
+export function offsetScene(base: Scene, model: DataModel, sub: Submodel, offset: { ids: Set<Id>; dx: number; dy: number }): Scene {
+  const rects = new Map(base.rects);
+  for (const id of offset.ids) {
+    const r = rects.get(id);
+    if (r) rects.set(id, { ...r, x: r.x + offset.dx, y: r.y + offset.dy });
+  }
+  return { ...base, rects, routes: computeRoutes(base.rels, rects, sub.bends), clusters: clusterShapes(model, rects), groups: groupShapes(model, rects) };
 }
 
 interface ContentProps {
@@ -480,6 +531,7 @@ export function DiagramContent({ scene, notation, display, selEntities, selRels,
   const plain = moving && visible.length > PLAIN_WHILE_MOVING;
   return (
     <g fontFamily={FONT_FAMILY} fontSize={FONT_SIZE}>
+      {scene.groups.map((g) => (clip && !intersects(g.rect, clip) ? null : <GroupBox key={g.group.id} shape={g} selected={!!selEntities && g.members.length > 0 && g.members.every((id) => selEntities.has(id))} />))}
       {!lod && scene.notes.map((n) => (clip && !intersects(n, clip) ? null : <NoteBox key={n.id} note={n} selected={selNote === n.id} />))}
       {visible.map((r) => (
         <RelLine key={r.id} r={r} route={scene.routes.get(r.id)!} notation={notation} selected={!!selRels?.has(r.id)} lod={lod} window={window} plain={plain} />
@@ -515,7 +567,7 @@ export function diagramSvg(
   model: DataModel, sub: Submodel, display: DisplayOptions, tagColors?: Map<string, string>,
 ): { svg: string; width: number; height: number } {
   const scene = buildScene(model, sub, display);
-  const all: Rect[] = [...scene.rects.values(), ...scene.notes];
+  const all: Rect[] = [...scene.rects.values(), ...scene.notes, ...scene.groups.map((g) => g.rect)];
   for (const route of scene.routes.values()) for (const p of route.points) all.push({ x: p.x, y: p.y, w: 0, h: 0 });
   const b = boundsOf(all) ?? { x: 0, y: 0, w: 200, h: 100 };
   const m = 30;

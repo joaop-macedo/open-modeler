@@ -61,6 +61,16 @@ python3 -c "import docx,sys; d=docx.Document('$O/cli_dictionary.docx'); sys.exit
 $CLI export $O/sample.dmj --format docx > /dev/null 2> $O/cli_err.txt; check "docx to stdout is refused" 1 $? "binary" $O/cli_err.txt
 $CLI export $O/sample.dmj --format crud --model Logical > $O/cli_crud.csv 2>/dev/null; check "export crud matrix" 0 $? "Process,Description" $O/cli_crud.csv
 
+# --- 1.0: Parquet, DBML, XML Schema, OWL ---------------------------------------------------
+$CLI import tests/fixtures/parquet/orders.parquet --out $O/cli_parquet.dmj 2> $O/cli_err.txt; check "import a Parquet file's schema (footer only)" 0 $? "4 entities, 3 relationships, 0 lineage links (parquet)" $O/cli_err.txt
+printf 'PAR1 not really' > $O/cli_bad.parquet
+$CLI import $O/cli_bad.parquet > /dev/null 2> $O/cli_err.txt; check "a damaged Parquet file is a clear error" 1 $? "PAR1" $O/cli_err.txt
+$CLI export $O/sample.dmj --format dbml --model Warehouse --out $O/cli_model.dbml 2>/dev/null; check "export dbml" 0 $? 'Table "CUSTOMER"' $O/cli_model.dbml
+$CLI import $O/cli_model.dbml --out $O/cli_dbml.dmj 2> $O/cli_err.txt; check "import dbml (format from the extension)" 0 $? "(dbml)" $O/cli_err.txt
+$CLI diff $O/sample.dmj $O/cli_dbml.dmj --model Warehouse --target Warehouse > $O/cli_diff.txt 2>/dev/null; check "DBML round trip equals the design" 0 $? "No differences" $O/cli_diff.txt
+$CLI export $O/sample.dmj --format xsd --model Warehouse --out $O/cli_model.xsd 2>/dev/null; check "export xsd" 0 $? "<xs:keyref" $O/cli_model.xsd
+$CLI export $O/sample.dmj --format owl --model Warehouse --out $O/cli_model.ttl 2>/dev/null; check "export owl" 0 $? "owl:hasKey" $O/cli_model.ttl
+
 # --- 0.4: live PostgreSQL (embedded server, real driver) -------------------------------------
 PORT=54377
 node scripts/pg_server.mjs $PORT > $O/pg_server.log 2>&1 &

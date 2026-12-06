@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { TagDef } from '../core/types';
+import type { PropertyDef, TagDef } from '../core/types';
 import { setUI } from '../state/store';
 
 export const closeDialog = (): void => setUI({ dialog: null });
@@ -106,12 +106,13 @@ export function Check({ label, checked, onChange, disabled }: { label: string; c
 }
 
 /** Number input that maps the empty string to undefined. */
-export function NumInput(props: { value: number | undefined; onChange: (v: number | undefined) => void; disabled?: boolean; min?: number; title?: string; className?: string }) {
+export function NumInput(props: { value: number | undefined; onChange: (v: number | undefined) => void; disabled?: boolean; min?: number; title?: string; className?: string; label?: string }) {
   return (
     <input
       type="number"
       className={props.className}
       title={props.title}
+      aria-label={props.label}
       min={props.min}
       disabled={props.disabled}
       value={props.value ?? ''}
@@ -149,28 +150,65 @@ export function TagChips({ all, value, onChange, disabled }: { all: TagDef[]; va
 }
 
 /**
- * Editor for user-defined properties (name = value). Keeps its own rows so that half-typed
- * entries are not lost; reports a clean map (empty names dropped, last duplicate wins).
- * Give it a `key` that changes with the object being edited.
+ * Editor for user-defined properties. Properties defined in the document (Governance >
+ * Property Definitions) come first as typed fields; any other name = value pair follows as free
+ * text. Reports a clean map (empty values dropped). Give it a `key` that changes with the object.
  */
-export function PropsEditor({ value, onChange, disabled }: { value: Record<string, string> | undefined; onChange: (v: Record<string, string> | undefined) => void; disabled?: boolean }) {
-  const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value ?? {}));
-  const commit = (next: [string, string][]) => {
-    setRows(next);
+export function PropsEditor({ value, onChange, disabled, defs = [], applies }: {
+  value: Record<string, string> | undefined; onChange: (v: Record<string, string> | undefined) => void; disabled?: boolean;
+  defs?: PropertyDef[]; applies?: 'entity' | 'attribute';
+}) {
+  const mine = defs.filter((d) => !applies || d.appliesTo === 'both' || d.appliesTo === applies);
+  const defined = new Set(mine.map((d) => d.name));
+  const [typed, setTyped] = useState<Record<string, string>>(() => Object.fromEntries(mine.map((d) => [d.name, value?.[d.name] ?? ''])));
+  const [rows, setRows] = useState<[string, string][]>(() => Object.entries(value ?? {}).filter(([k]) => !defined.has(k)));
+  const commit = (nextTyped: Record<string, string>, nextRows: [string, string][]) => {
+    setTyped(nextTyped);
+    setRows(nextRows);
     const out: Record<string, string> = {};
-    for (const [k, v] of next) {
+    for (const [k, v] of nextRows) {
       const key = k.trim().slice(0, 64);
-      if (key && key !== '__proto__' && key !== 'constructor' && key !== 'prototype') out[key] = v.slice(0, 4000);
+      if (key && key !== '__proto__' && key !== 'constructor' && key !== 'prototype' && !defined.has(key)) out[key] = v.slice(0, 4000);
     }
+    for (const [k, v] of Object.entries(nextTyped)) if (v !== '') out[k] = v.slice(0, 4000);
     onChange(Object.keys(out).length ? out : undefined);
   };
+  const setTypedValue = (name: string, v: string) => commit({ ...typed, [name]: v }, rows);
   return (
     <div className="props">
+      {mine.map((d) => {
+        const v = typed[d.name] ?? '';
+        const label = `${d.name}${d.required ? ' *' : ''}`;
+        return (
+          <label className="props-row typed" key={d.id} title={d.description ?? ''}>
+            <span>{label}</span>
+            {d.type === 'list' ? (
+              <select value={v} disabled={disabled} onChange={(e) => setTypedValue(d.name, e.target.value)} aria-label={d.name}>
+                <option value="">—</option>
+                {(d.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
+                {v && !(d.options ?? []).includes(v) && <option value={v}>{v} (not allowed)</option>}
+              </select>
+            ) : d.type === 'boolean' ? (
+              <select value={v} disabled={disabled} onChange={(e) => setTypedValue(d.name, e.target.value)} aria-label={d.name}>
+                <option value="">—</option>
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+            ) : (
+              <input
+                type={d.type === 'number' ? 'number' : d.type === 'date' ? 'date' : 'text'} value={v} disabled={disabled} maxLength={4000} aria-label={d.name}
+                onChange={(e) => setTypedValue(d.name, e.target.value)}
+              />
+            )}
+            <span />
+          </label>
+        );
+      })}
       {rows.map(([k, v], i) => (
         <div className="props-row" key={i}>
-          <input value={k} placeholder="Property" maxLength={64} disabled={disabled} aria-label="Property name" onChange={(e) => commit(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
-          <input value={v} placeholder="Value" maxLength={4000} disabled={disabled} aria-label="Property value" onChange={(e) => commit(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
-          <button type="button" disabled={disabled} aria-label="Remove property" onClick={() => commit(rows.filter((_, j) => j !== i))}>×</button>
+          <input value={k} placeholder="Property" maxLength={64} disabled={disabled} aria-label="Property name" onChange={(e) => commit(typed, rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
+          <input value={v} placeholder="Value" maxLength={4000} disabled={disabled} aria-label="Property value" onChange={(e) => commit(typed, rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
+          <button type="button" disabled={disabled} aria-label="Remove property" onClick={() => commit(typed, rows.filter((_, j) => j !== i))}>×</button>
         </div>
       ))}
       <button type="button" disabled={disabled} onClick={() => setRows([...rows, ['', '']])} data-testid="prop-add">+ Property</button>

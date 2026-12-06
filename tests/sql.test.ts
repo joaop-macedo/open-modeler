@@ -326,7 +326,8 @@ describe('compare, alter script and merge', () => {
       const alter = opsToSql(ops, platform);
       save(`alter_${platform}.sql`, alter);
       expect(alter).toContain('CREATE TABLE SUPPLIER_PRODUCT');
-      expect(alter).toMatch(/ALTER TABLE SUPPLIER DROP (COLUMN )?\(?LEGACY_CODE/);
+      if (platform === 'hive') expect(alter).toContain('SUPPLIER.LEGACY_CODE: Hive has no DROP COLUMN');
+      else expect(alter).toMatch(/ALTER TABLE SUPPLIER DROP (COLUMN )?\(?LEGACY_CODE/);
       // merging the differences into the target makes the two models equal
       applyOps(target, ops);
       expect(compareModels(phys, target).map(describeOp)).toEqual([]);

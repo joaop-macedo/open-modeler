@@ -4,7 +4,7 @@ import { MAX, sameType } from './datatypes';
 import { layoutEntities } from './layout';
 import { inferRelationships } from './infer';
 import { createModel, fkAttrIds, mainSubmodel, syncForeignKeys } from './model';
-import { uid, uniqueName } from './util';
+import { NameSet, uid, uniqueName } from './util';
 
 // Reverse engineering from a DDL script: CREATE TABLE / ALTER TABLE ... ADD CONSTRAINT /
 // CREATE INDEX / CREATE VIEW / COMMENT ON, for SQL Server, PostgreSQL, MySQL, Oracle, Snowflake.
@@ -188,6 +188,26 @@ class Cursor {
     return close && close !== open ? this.src.slice(open.b, close.a).trim() : null;
   }
   /** At '(': reads a column name list such as (a, b DESC, c(10)). */
+  /** At '(': column names, and those marked DESC. */
+  colListOrdered(): { cols: string[]; desc: string[] } {
+    const cols: string[] = [];
+    const desc: string[] = [];
+    if (!this.eatP('(')) return { cols, desc };
+    while (!this.done() && !this.p(')')) {
+      const id = this.ident();
+      if (id !== undefined) cols.push(id);
+      while (!this.done() && !this.p(',') && !this.p(')')) {
+        if (this.p('(')) this.skipParens();
+        else {
+          if (id !== undefined && this.kw() === 'DESC') desc.push(id);
+          this.i++;
+        }
+      }
+      this.eatP(',');
+    }
+    this.eatP(')');
+    return { cols, desc };
+  }
   colList(): string[] {
     const cols: string[] = [];
     if (!this.eatP('(')) return cols;
@@ -229,6 +249,7 @@ interface PIndex {
   name?: string;
   cols: string[];
   unique: boolean;
+  desc?: string[];
   kind?: IndexKind;
   where?: string;
   include?: string[];
@@ -515,8 +536,8 @@ function parseTableItem(c: Cursor, table: PTable): void {
         if (x.k === 'w' || x.k === 'q') name ??= x.v;
         c.i++;
       }
-      const cols = c.colList();
-      if (k === 'INDEX' || k === 'KEY') table.indexes.push({ name, cols, unique: false });
+      const ordered = c.colListOrdered();
+      if (k === 'INDEX' || k === 'KEY') table.indexes.push({ name, cols: ordered.cols, unique: false, desc: ordered.desc.length ? ordered.desc : undefined });
       return;
     }
   }
@@ -530,9 +551,13 @@ interface PObject {
 }
 interface Parsed {
   tables: PTable[];
+  /** tables by lower-case name, kept in step with `tables` (large scripts look tables up a lot). */
+  byName?: Map<string, PTable[]>;
   views: PView[];
   objects: PObject[];
   warnings: string[];
+  /** PostgreSQL domains and SQL Server alias types: name -> base type. */
+  aliases?: Map<string, { dataType: string; length?: number; scale?: number }>;
 }
 const OBJECT_KINDS: Record<string, SchemaObjectKind> = {
   SEQUENCE: 'sequence', PROCEDURE: 'procedure', PROC: 'procedure', FUNCTION: 'function', TRIGGER: 'trigger',
@@ -541,8 +566,20 @@ const OBJECT_KINDS: Record<string, SchemaObjectKind> = {
 
 const keyOf = (n: QName): string => n.name.toLowerCase();
 
+function tableIndex(parsed: Parsed): Map<string, PTable[]> {
+  if (!parsed.byName) {
+    parsed.byName = new Map();
+    for (const t of parsed.tables) {
+      const list = parsed.byName.get(keyOf(t));
+      if (list) list.push(t);
+      else parsed.byName.set(keyOf(t), [t]);
+    }
+  }
+  return parsed.byName;
+}
+
 function findTable(parsed: Parsed, ref: QName): PTable | undefined {
-  const candidates = parsed.tables.filter((t) => keyOf(t) === keyOf(ref));
+  const candidates = tableIndex(parsed).get(keyOf(ref)) ?? [];
   if (candidates.length <= 1 || !ref.schema) return candidates[0];
   return candidates.find((t) => t.schema?.toLowerCase() === ref.schema!.toLowerCase()) ?? candidates[0];
 }
@@ -581,7 +618,22 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         parsed.objects.push({ kind: OBJECT_KINDS[u], name: nm.name, sql: src.slice(t[0].a, t[t.length - 1].b).trim() });
         return;
       }
-      if (['DATABASE', 'TYPE', 'EXTENSION', 'ROLE', 'USER', 'PACKAGE'].includes(u)) return;
+      if (u === 'DOMAIN' || u === 'TYPE') {
+        // CREATE DOMAIN name [AS] type ... (PostgreSQL) / CREATE TYPE name FROM type (SQL Server): a named base type.
+        c.i = j + 1;
+        c.eat('IF', 'NOT', 'EXISTS');
+        const nm = c.name();
+        if (!nm) return;
+        if (u === 'DOMAIN') c.eat('AS');
+        else if (!c.eat('FROM')) return;
+        const fake: Tok = { k: 'w', v: '_type_', a: 0, b: 0 };
+        const tmp: PTable = { name: '', columns: [], indexes: [], fks: [], checks: [] };
+        parseColumn(new Cursor([fake, ...t.slice(c.i)], src), tmp);
+        const col = tmp.columns[0];
+        if (col?.dataType) (parsed.aliases ??= new Map()).set(nm.name.toLowerCase(), { dataType: col.dataType, length: col.length, scale: col.scale });
+        return;
+      }
+      if (['DATABASE', 'EXTENSION', 'ROLE', 'USER', 'PACKAGE'].includes(u)) return;
       j++;
     }
     if (!kind) return;
@@ -637,11 +689,16 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         c.i++;
       }
       for (const item of items) parseTableItem(new Cursor(item, src), table);
-      if (findTable(parsed, table) && parsed.tables.some((x) => keyOf(x) === keyOf(table) && (x.schema ?? '').toLowerCase() === (table.schema ?? '').toLowerCase())) {
+      const index = tableIndex(parsed);
+      const same = (x: PTable) => (x.schema ?? '').toLowerCase() === (table.schema ?? '').toLowerCase();
+      const namesakes = index.get(keyOf(table)) ?? [];
+      if (namesakes.some(same)) {
         parsed.warnings.push(`Table ${table.name} is defined more than once; the last definition wins.`);
-        parsed.tables = parsed.tables.filter((x) => !(keyOf(x) === keyOf(table) && (x.schema ?? '').toLowerCase() === (table.schema ?? '').toLowerCase()));
+        parsed.tables = parsed.tables.filter((x) => !(keyOf(x) === keyOf(table) && same(x)));
+        index.set(keyOf(table), namesakes.filter((x) => !same(x)));
       }
       parsed.tables.push(table);
+      index.set(keyOf(table), [...(index.get(keyOf(table)) ?? []), table]);
     } else if (kind === 'VIEW') {
       const nm = c.name();
       if (!nm) return;
@@ -655,7 +712,7 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
     } else {
       const ixName = c.kw() === 'ON' ? undefined : c.name()?.name;
       // Teradata puts the column list before the table: CREATE INDEX name (cols) ON table
-      const early = c.p('(') ? c.colList() : null;
+      const early = c.p('(') ? c.colListOrdered() : null;
       if (!c.eat('ON')) return;
       c.eat('ONLY');
       const on = c.name();
@@ -673,8 +730,9 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         parsed.warnings.push(`Index ${ixName ?? '?'}: table ${on.name} is not defined in the script.`);
         return;
       }
-      const cols = early ?? (c.p('(') ? c.colList() : null);
-      if (!cols) return;
+      const ordered = early ?? (c.p('(') ? c.colListOrdered() : null);
+      if (!ordered) return;
+      const cols = ordered.cols;
       method(); // MySQL writes USING after the column list
       let include: string[] | undefined;
       let where: string | undefined;
@@ -690,7 +748,7 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         }
         c.i++;
       }
-      table.indexes.push({ name: ixName, cols, unique, kind: ixKind, where, include });
+      table.indexes.push({ name: ixName, cols, unique, kind: ixKind, where, include, desc: ordered.desc.length ? ordered.desc : undefined });
     }
     return;
   }
@@ -732,7 +790,10 @@ function parseStatement(t: Tok[], src: string, parsed: Parsed): void {
         // MySQL: ALTER TABLE t ADD KEY name (cols)
         c.i++;
         const ixName = c.p('(') ? undefined : c.ident();
-        if (c.p('(')) table.indexes.push({ name: ixName, cols: c.colList(), unique: false });
+        if (c.p('(')) {
+          const ordered = c.colListOrdered();
+          table.indexes.push({ name: ixName, cols: ordered.cols, unique: false, desc: ordered.desc.length ? ordered.desc : undefined });
+        }
         continue;
       }
       if (!['PRIMARY', 'UNIQUE', 'FOREIGN', 'CHECK'].includes(c.kw())) continue;
@@ -900,7 +961,7 @@ function parseBatch(src: string, backslashEscapes: boolean, parsed: Parsed): voi
 export function detectPlatform(sql: string): Platform {
   const score: Record<Platform, number> = {
     sqlserver: 0, postgres: 0, mysql: 0, oracle: 0, snowflake: 0, bigquery: 0, redshift: 0, databricks: 0, synapse: 0,
-    fabric: 0, teradata: 0, db2: 0, hana: 0,
+    fabric: 0, teradata: 0, db2: 0, hana: 0, hive: 0,
   };
   const count = (re: RegExp) => (sql.match(re) ?? []).length;
   score.sqlserver = count(/\[[A-Za-z_]\w*\]/g) + 3 * count(/^\s*GO\s*$/gim) + 2 * count(/\b(NVARCHAR|DATETIME2|UNIQUEIDENTIFIER|IDENTITY\s*\()/gi);
@@ -911,6 +972,7 @@ export function detectPlatform(sql: string): Platform {
   score.bigquery = 3 * count(/\b(INT64|FLOAT64|BIGNUMERIC)\b/gi) + 3 * count(/\bOPTIONS\s*\(/gi) + count(/\bSTRING\b/gi);
   score.redshift = 3 * count(/\b(DISTKEY|SORTKEY|DISTSTYLE|VARBYTE|SUPER)\b/gi);
   score.databricks = 3 * count(/\b(TBLPROPERTIES|USING\s+DELTA)\b/gi) + count(/\bSTRING\b/gi);
+  score.hive = 4 * count(/\b(DISABLE\s+NOVALIDATE|STORED\s+AS|ROW\s+FORMAT|ADD\s+COLUMNS)\b/gi) + count(/\bSTRING\b/gi);
   score.teradata = 3 * count(/\b(MULTISET|BYTEINT|VARBYTE|NO\s+FALLBACK)\b/gi);
   score.hana = 4 * count(/\bCREATE\s+(COLUMN|ROW)\s+TABLE\b/gi);
   score.synapse = 4 * count(/\b(DISTRIBUTION\s*=|NONCLUSTERED\s*\([^)]*\)\s*NOT\s+ENFORCED)/gi);
@@ -937,10 +999,14 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
   const parsed = parseSql(sql, BACKSLASH_STRINGS.has(platform));
   const warnings = [...parsed.warnings];
   const model = createModel('physical', name, platform);
+  // Running sets of names in use (lower case): unique names in constant time per object.
+  const entityNames = new NameSet();
+  const relNames = new NameSet();
+  const objectNames = new NameSet();
   if (parsed.objects.length) {
     model.objects = [];
     for (const o of parsed.objects) {
-      model.objects.push({ id: uid(), kind: o.kind, name: uniqueName(o.name, model.objects.map((x) => x.name), '_'), sql: o.sql });
+      model.objects.push({ id: uid(), kind: o.kind, name: objectNames.take(o.name, '_'), sql: o.sql });
     }
   }
   const entityOf = new Map<PTable, Entity>();
@@ -957,12 +1023,13 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
       }
       names.push(c.name.toLowerCase());
       const isPK = pkCols.has(c.name.toLowerCase());
+      const alias = c.length === undefined && c.dataType ? parsed.aliases?.get(c.dataType.toLowerCase()) : undefined;
       attributes.push({
         id: uid(),
         name: c.name,
-        dataType: c.dataType || 'VARCHAR',
-        length: c.length,
-        scale: c.scale,
+        dataType: alias?.dataType ?? (c.dataType || 'VARCHAR'),
+        length: alias ? alias.length : c.length,
+        scale: alias ? alias.scale : c.scale,
         nullable: isPK ? false : (c.nullable ?? true),
         isPK,
         identity: c.identity || undefined,
@@ -985,7 +1052,7 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
     const entity: Entity = {
       id: uid(),
       kind: 'table',
-      name: uniqueName(t.name, model.entities.map((e) => e.name), '_'),
+      name: entityNames.take(t.name, '_'),
       schema: t.schema,
       attributes,
       indexes: [],
@@ -1012,9 +1079,11 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
         kind: ix.kind,
         where: ix.where,
         includeIds: ix.include?.map(attrId).filter((x): x is string => !!x && !ids.includes(x)),
+        descIds: ix.desc?.map(attrId).filter((x): x is string => !!x),
       });
       const last = entity.indexes[entity.indexes.length - 1];
       if (!last.includeIds?.length) delete last.includeIds;
+      if (!last.descIds?.length) delete last.descIds;
       if (!last.kind) delete last.kind;
       if (!last.where) delete last.where;
     }
@@ -1036,7 +1105,7 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
     model.entities.push({
       id: uid(),
       kind: 'view',
-      name: uniqueName(v.name, model.entities.map((e) => e.name), '_'),
+      name: entityNames.take(v.name, '_'),
       schema: v.schema,
       attributes: [],
       indexes: [],
@@ -1084,7 +1153,7 @@ export function importSql(sql: string, platform: Platform, name = 'Imported', op
       const identifying = parent.id !== child.id && childAttrs.every((a) => a.isPK);
       model.relationships.push({
         id: uid(),
-        name: uniqueName(fk.name ?? `FK_${child.name}_${parent.name}`, model.relationships.map((r) => r.name), '_'),
+        name: relNames.take(fk.name ?? `FK_${child.name}_${parent.name}`, '_'),
         parentId: parent.id,
         childId: child.id,
         type: identifying ? 'identifying' : 'non-identifying',

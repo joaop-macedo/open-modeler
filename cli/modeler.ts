@@ -5,13 +5,13 @@
  *
  * Exit codes: 0 ok, 1 usage or input error, 2 a check failed (validation problems, drift, differences).
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { DataModel, ModelDocument, Platform } from '../src/core/types';
 import { PLATFORMS } from '../src/core/types';
-import { compareModels, describeOp, opsToSql } from '../src/core/compare';
+import { compareModels, deployableOps, describeOp, opsToSql } from '../src/core/compare';
 import { generateDDL } from '../src/core/ddl';
 import { dbtSchemaYaml, dictionaryCsv, jsonSchema, stmCsv } from '../src/core/exporters';
 import { parseDocument, serializeDocument } from '../src/core/io';
@@ -25,7 +25,10 @@ import { generateReport } from '../src/core/report';
 import { detectPlatform, importSql } from '../src/core/sqlimport';
 import { validateModel } from '../src/core/validate';
 import { generateDocx } from '../src/core/docx';
-import { avroSchema, detectInterop, importInterop, INTEROP_FORMATS, mongoValidators, type InteropFormat } from '../src/core/interop';
+import { avroSchema, detectInterop, importInterop, INTEROP_FORMATS, isParquetBytes, mongoValidators, type InteropFormat } from '../src/core/interop';
+import { parquetFooterLength } from '../src/core/parquet';
+import { dbmlExport } from '../src/core/dbml';
+import { owlTurtle, xmlSchema } from '../src/core/semantic';
 import { pgSchemaDdl } from '../src/core/pgcatalog';
 import { crudCsv } from '../src/core/process';
 import { addAuditColumns, applyDomainChecks, applyScd } from '../src/core/patterns';
@@ -40,7 +43,7 @@ const HELP = `modeler <command> [options]
   import   <file> [--format F] [--platform P] [--infer] [--out FILE.dmj]
                                                                       reverse engineer a DDL script (F = sql) or a schema file
                                                                       (F = ${INTEROP_FORMATS.map((f) => f.id).join(', ')}); F is guessed when omitted
-  export   <file.dmj> --format csv|stm|jsonschema|dbt|html|avro|mongodb|crud|docx [--model NAME] [--out FILE]
+  export   <file.dmj> --format csv|stm|jsonschema|dbt|html|avro|mongodb|crud|docx|dbml|xsd|owl [--model NAME] [--out FILE]
   models   <file.dmj>                                                 list the models in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
@@ -56,6 +59,42 @@ Platforms: ${PLATFORMS.join(', ')}. Output goes to stdout unless --out is given.
 Prefer MODELER_DB_URL to --url: command lines are visible to other users and stay in shell history.`;
 
 class UsageError extends Error {}
+
+/** First bytes of a file, without reading the rest. */
+function readHead(path: string, n: number): Uint8Array {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(n);
+    const got = readSync(fd, buf, 0, n, 0);
+    return new Uint8Array(buf.subarray(0, got));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Footer of a Parquet file and the 8 bytes after it: the schema, without the data. */
+function readParquetTail(path: string): Uint8Array {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    if (size < 12) throw new UsageError(`${path}: not a Parquet file (too short).`);
+    const tail = Buffer.alloc(8);
+    readSync(fd, tail, 0, 8, size - 8);
+    let len: number;
+    try {
+      len = parquetFooterLength(new Uint8Array(tail));
+    } catch (err) {
+      throw new UsageError(`${path}: ${(err as Error).message}`);
+    }
+    if (len > 64 * 1024 * 1024) throw new UsageError(`${path}: the Parquet footer is too large.`);
+    if (len + 8 > size) throw new UsageError(`${path}: the Parquet footer is cut short: the file is incomplete.`);
+    const buf = Buffer.alloc(len + 8);
+    readSync(fd, buf, 0, len + 8, size - 8 - len);
+    return new Uint8Array(buf);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
@@ -161,7 +200,7 @@ async function run(argv: string[]): Promise<number> {
       const models = opt.model ? [pick(doc, opt.model)] : doc.models.filter((m) => !m.baselineOf);
       let failing = 0;
       for (const m of models) {
-        for (const issue of validateModel(m, doc.rules, doc.naming)) {
+        for (const issue of validateModel(m, doc.rules, { naming: doc.naming, propertyDefs: doc.propertyDefs })) {
           const rank = { error: 0, warning: 1, info: 2 }[issue.severity];
           if (rank > level) continue;
           failing++;
@@ -172,8 +211,9 @@ async function run(argv: string[]): Promise<number> {
       return failing ? 2 : 0;
     }
     case 'ddl': {
-      const model = pick(load(files[0]), opt.model, true);
-      emit(generateDDL(model, { dropFirst: !!opt.drop, quoteAll: !!opt.quote }), opt.out);
+      const doc = load(files[0]);
+      const model = pick(doc, opt.model, true);
+      emit(generateDDL(model, { dropFirst: !!opt.drop, quoteAll: !!opt.quote, domains: doc.domains }), opt.out);
       return 0;
     }
     case 'diff':
@@ -190,7 +230,9 @@ async function run(argv: string[]): Promise<number> {
         target = pick(load(files[1]), opt.target ?? opt.model);
       }
       const rename = source.kind !== 'physical' && target.kind === 'physical' ? (n: string) => applyNaming(n, a.naming) : undefined;
-      const ops = compareModels(source, target, rename);
+      const all = compareModels(source, target, rename);
+      // A database can only hold what its platform supports: drift ignores the rest.
+      const ops = command === 'drift' ? deployableOps(all, source.platform!) : all;
       if (opt.sql) {
         if (target.kind !== 'physical' || !target.platform) throw new UsageError('--sql needs a physical target model.');
         emit(opsToSql(ops, target.platform), opt.out);
@@ -215,7 +257,7 @@ async function run(argv: string[]): Promise<number> {
       const source = pick(doc, opt.model, true);
       if (source.platform !== 'postgres') throw new UsageError(`Model "${source.name}" targets ${source.platform}; live connections exist for PostgreSQL only.`);
       const schema = typeof opt.schema === 'string' ? opt.schema : 'public';
-      const ops = compareModels(source, (await liveModel(opt.url, schema)).model);
+      const ops = deployableOps(compareModels(source, (await liveModel(opt.url, schema)).model), 'postgres');
       if (command === 'db-drift') {
         emit(opt.sql ? opsToSql(ops, 'postgres') : ops.map(describeOp).join('\n') || 'No differences.', opt.out);
         process.stderr.write(`${ops.length} difference(s)\n`);
@@ -243,23 +285,25 @@ async function run(argv: string[]): Promise<number> {
         await db.close();
       }
       // Trust nothing: read the schema again and compare.
-      const left = compareModels(source, (await liveModel(opt.url, schema)).model);
+      const left = deployableOps(compareModels(source, (await liveModel(opt.url, schema)).model), 'postgres');
       for (const op of left) process.stderr.write(`still different: ${describeOp(op)}\n`);
       process.stderr.write(`${ops.length} change(s) applied, ${left.length} difference(s) left\n`);
       return left.length ? 2 : 0;
     }
     case 'import': {
       if (!files[0]) throw new UsageError('Missing input file.');
-      const sql = readFileSync(files[0], 'utf8');
       const stem = files[0].replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
       const asked = typeof opt.format === 'string' ? opt.format : undefined;
-      const format = asked ?? (/\.(sql|ddl)$/i.test(files[0]) ? 'sql' : detectInterop(sql, files[0]) ?? 'sql');
+      const parquet = asked === 'parquet' || (!asked && (/\.parquet$/i.test(files[0]) || isParquetBytes(readHead(files[0], 4))));
+      const sql = parquet ? '' : readFileSync(files[0], 'utf8');
+      const format = parquet ? 'parquet' : asked ?? (/\.(sql|ddl)$/i.test(files[0]) ? 'sql' : detectInterop(sql, files[0]) ?? 'sql');
       if (format !== 'sql') {
         if (!INTEROP_FORMATS.some((f) => f.id === format)) throw new UsageError(`Unknown format "${format}". Use sql, ${INTEROP_FORMATS.map((f) => f.id).join(', ')}.`);
         let res;
         try {
-          res = importInterop(format as InteropFormat, sql, stem);
+          res = importInterop(format as InteropFormat, parquet ? readParquetTail(files[0]) : sql, stem, stem);
         } catch (err) {
+          if (err instanceof UsageError) throw err;
           throw new UsageError(`${files[0]}: ${(err as Error).message}`);
         }
         for (const n of res.notes) process.stderr.write(`note: ${n}\n`);
@@ -293,10 +337,13 @@ async function run(argv: string[]): Promise<number> {
         : format === 'dbt' ? dbtSchemaYaml(model())
         : format === 'avro' ? avroSchema(model())
         : format === 'mongodb' ? mongoValidators(model())
+        : format === 'dbml' ? dbmlExport(model())
+        : format === 'xsd' ? xmlSchema(model(), doc.domains)
+        : format === 'owl' ? owlTurtle(model())
         : format === 'crud' ? crudCsv(doc, model())
         : format === 'docx' ? generateDocx(doc, new Date().toISOString().slice(0, 10))
         : null;
-      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud or docx.');
+      if (text === null) throw new UsageError('--format must be csv, stm, jsonschema, dbt, html, avro, mongodb, crud, docx, dbml, xsd or owl.');
       emit(text, opt.out);
       return 0;
     }

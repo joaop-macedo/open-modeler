@@ -143,12 +143,21 @@ Object.assign(FROM_LOGICAL, {
     BINARY: 'VARBINARY(L)', VARBINARY: 'VARBINARY(L)', BLOB: 'BLOB', UNIQUEID: 'NVARCHAR(36)',
     XML: 'NCLOB', JSON: 'NCLOB',
   },
+  hive: {
+    CHAR: 'CHAR(L)', VARCHAR: 'VARCHAR(L)', NCHAR: 'CHAR(L)', NVARCHAR: 'VARCHAR(L)',
+    TEXT: 'STRING', NTEXT: 'STRING', INTEGER: 'INT', SMALLINT: 'SMALLINT', BIGINT: 'BIGINT',
+    TINYINT: 'TINYINT', DECIMAL: 'DECIMAL(P,S)', NUMERIC: 'DECIMAL(P,S)', FLOAT: 'DOUBLE',
+    REAL: 'FLOAT', DOUBLE: 'DOUBLE', MONEY: 'DECIMAL(19,4)', BOOLEAN: 'BOOLEAN', DATE: 'DATE',
+    TIME: 'STRING', DATETIME: 'TIMESTAMP', TIMESTAMP: 'TIMESTAMP', TIMESTAMPTZ: 'TIMESTAMP',
+    BINARY: 'BINARY', VARBINARY: 'BINARY', BLOB: 'BINARY', UNIQUEID: 'STRING', XML: 'STRING', JSON: 'STRING',
+  },
 });
 
 /** Type names that mean something different on one platform than in the shared table below. */
 const TO_LOGICAL_OVERRIDE: Partial<Record<Platform, Record<string, string>>> = {
   bigquery: { TIMESTAMP: 'TIMESTAMPTZ', BYTES: 'VARBINARY', BIGNUMERIC: 'DECIMAL' },
   databricks: { TIMESTAMP: 'TIMESTAMPTZ', FLOAT: 'REAL' },
+  hive: { FLOAT: 'REAL', BINARY: 'BLOB' },
   teradata: { BYTE: 'BINARY' },
 };
 

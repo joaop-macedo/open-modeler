@@ -6,13 +6,15 @@ import {
   type Dialog, type Tool,
 } from '../state/store';
 import {
-  alignSelection, applyPattern, autoLayoutDiagram, deleteSelection, duplicateSelection, exportAvro, exportCrudCsv, exportDbt,
-  exportDictionaryCsv, exportDocx, exportJsonSchema, exportMappingsCsv, exportMongo, exportPng, exportReport, exportSvg,
-  inferModelRelationships, newDocument, nudgeSelection, openDocument, openSample, resetRouting, saveBaseline, saveDocument,
-  selectAll,
+  alignSelection, applyPattern, autoLayoutDiagram, copySelection, cutSelection, deleteSelection, distributeSelection,
+  duplicateSelection, exportAvro, exportCrudCsv, exportDbml, exportOwl, exportXsd, exportDbt, exportDictionaryCsv, exportJpeg, exportJsonSchema,
+  exportMappingsCsv, exportMongo, exportPng, exportSvg, inferModelRelationships, newDocument, nudgeSelection,
+  openDocument, openSample, pasteClipboard, printDiagram, resetRouting, saveBaseline, saveDocument, selectAll, zoomToSelection,
 } from './actions';
+import { BulkEditorDialog, GroupEditor, groupSelection, PropertyDefsDialog, RolesDialog } from './Dictionary';
 import { CrudDialog, LineageDialog } from './Analysis';
 import { NoteEditor, SchemaImportDialog } from './Interchange';
+import { ReportDialog } from './Report';
 import { Canvas, fitToWindow } from './Canvas';
 import {
   CompareDialog, DdlDialog, DeriveDialog, DomainsDialog, FindDialog, HelpDialog, ImportDialog, ModelDialog,
@@ -55,17 +57,26 @@ function useMenus(): [string, MenuItem[]][] {
       sep,
       { label: 'Export Diagram as SVG…', run: () => void exportSvg() },
       { label: 'Export Diagram as PNG…', run: () => void exportPng() },
-      { label: 'Data Dictionary Report (HTML)…', run: () => void exportReport() },
-      { label: 'Data Dictionary (Word)…', run: () => void exportDocx() },
+      { label: 'Export Diagram as JPEG…', run: () => void exportJpeg() },
+      { label: 'Print Diagram…', shortcut: 'Ctrl+P', run: printDiagram },
+      { label: 'Data Dictionary Report (HTML)…', run: open({ type: 'report', format: 'html' }) },
+      { label: 'Data Dictionary (Word)…', run: open({ type: 'report', format: 'docx' }) },
       { label: 'Data Dictionary (CSV for Excel)…', run: () => void exportDictionaryCsv() },
       { label: 'JSON Schema…', run: () => void exportJsonSchema() },
       { label: 'Avro Schemas…', run: () => void exportAvro() },
       { label: 'MongoDB Validators…', run: () => void exportMongo() },
       { label: 'dbt schema.yml…', run: () => void exportDbt() },
+      { label: 'DBML (dbdiagram.io)…', run: () => void exportDbml() },
+      { label: 'XML Schema (XSD)…', run: () => void exportXsd() },
+      { label: 'OWL Ontology (Turtle)…', run: () => void exportOwl() },
     ]],
     ['Edit', [
       { label: 'Undo', shortcut: 'Ctrl+Z', run: undo, disabled: !canUndo },
       { label: 'Redo', shortcut: 'Ctrl+Y', run: redo, disabled: !canRedo },
+      sep,
+      { label: 'Cut', shortcut: 'Ctrl+X', run: cutSelection, disabled: !selEntityCount },
+      { label: 'Copy', shortcut: 'Ctrl+C', run: () => void copySelection(), disabled: !selEntityCount },
+      { label: 'Paste', shortcut: 'Ctrl+V', run: pasteClipboard },
       sep,
       { label: 'Select All', shortcut: 'Ctrl+A', run: selectAll },
       { label: 'Duplicate', shortcut: 'Ctrl+D', run: duplicateSelection, disabled: !selEntityCount },
@@ -73,12 +84,15 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Delete from Model', shortcut: 'Shift+Del', run: () => deleteSelection(true), disabled: !hasSel },
       sep,
       { label: 'Find…', shortcut: 'Ctrl+F', run: open({ type: 'find' }) },
+      { label: 'Find and Replace…', shortcut: 'Ctrl+H', run: open({ type: 'bulk', tab: 'find' }) },
     ]],
     ['Model', [
       { label: 'New Model…', run: open({ type: 'newModel' }) },
       { label: model.kind === 'logical' ? 'Generate Physical Model…' : 'Generate Model…', run: open({ type: 'derive' }) },
       { label: 'Model Properties…', run: open({ type: 'model', id: model.id }) },
       { label: 'Schema Objects…', run: open({ type: 'objects' }), disabled: model.kind !== 'physical' },
+      { label: 'Security Roles…', run: open({ type: 'roles' }), disabled: model.kind !== 'physical' },
+      { label: 'Business Data Object from Selection', run: groupSelection, disabled: !selEntityCount },
       { label: 'Save Baseline', run: saveBaseline },
       { label: 'Infer Relationships from Names', run: inferModelRelationships },
       sep,
@@ -92,16 +106,19 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Validate Model…', shortcut: 'F7', run: open({ type: 'validate' }) },
     ]],
     ['Tools', [
-      { label: 'Generate Database (DDL)…', run: open({ type: 'ddl' }) },
+      { label: 'Generate Database (DDL)…', shortcut: 'F9', run: open({ type: 'ddl' }) },
       { label: 'Reverse Engineer from SQL…', run: open({ type: 'import' }) },
-      { label: 'Import Schema File (JSON Schema, OpenAPI, Avro, Protobuf, dbt)…', run: open({ type: 'schemaImport' }) },
-      { label: 'Compare and Merge…', run: open({ type: 'compare' }) },
+      { label: 'Import Schema File (JSON Schema, OpenAPI, Avro, Protobuf, dbt, Parquet, DBML)…', run: open({ type: 'schemaImport' }) },
+      { label: 'Compare and Merge…', shortcut: 'F8', run: open({ type: 'compare' }) },
       sep,
       { label: 'Naming Standards…', run: open({ type: 'naming' }) },
+      { label: 'Bulk Editor…', run: open({ type: 'bulk', tab: 'attrs' }) },
+      { label: 'Import Data Dictionary (CSV)…', run: open({ type: 'bulk', tab: 'csv' }) },
     ]],
     ['Governance', [
       { label: 'Business Glossary…', run: open({ type: 'glossary' }) },
       { label: 'Classification Tags…', run: open({ type: 'tags' }) },
+      { label: 'Property Definitions…', run: open({ type: 'propertyDefs' }) },
       sep,
       { label: 'Source-to-Target Mappings…', run: open({ type: 'mappings' }) },
       { label: 'Lineage and Impact…', shortcut: 'F4', run: () => oneEntity && setUI({ dialog: { type: 'impact', id: oneEntity } }), disabled: !oneEntity },
@@ -119,12 +136,19 @@ function useMenus(): [string, MenuItem[]][] {
       { label: 'Reset Line Routing', run: resetRouting },
       sep,
       { label: 'Align Left', run: () => alignSelection('left'), disabled: selEntityCount < 2 },
+      { label: 'Align Center', run: () => alignSelection('center'), disabled: selEntityCount < 2 },
+      { label: 'Align Right', run: () => alignSelection('right'), disabled: selEntityCount < 2 },
       { label: 'Align Top', run: () => alignSelection('top'), disabled: selEntityCount < 2 },
+      { label: 'Align Middle', run: () => alignSelection('middle'), disabled: selEntityCount < 2 },
+      { label: 'Align Bottom', run: () => alignSelection('bottom'), disabled: selEntityCount < 2 },
+      { label: 'Distribute Horizontally', run: () => distributeSelection('h'), disabled: selEntityCount < 3 },
+      { label: 'Distribute Vertically', run: () => distributeSelection('v'), disabled: selEntityCount < 3 },
     ]],
     ['View', [
       { label: 'Zoom In', shortcut: '+', run: () => zoomAt(1.25) },
       { label: 'Zoom Out', shortcut: '-', run: () => zoomAt(0.8) },
       { label: 'Fit to Window', shortcut: 'Ctrl+0', run: () => fitToWindow() },
+      { label: 'Zoom to Selection', run: zoomToSelection, disabled: !selEntityCount },
       { label: 'Actual Size', run: () => zoomAt(1 / getState().ui.view.zoom) },
       sep,
       { label: 'Show All Attributes', checked: p.level === 'all', run: () => setPrefs({ level: 'all' }) },
@@ -230,6 +254,9 @@ function ToolBar() {
         </button>
       ))}
       <span className="tb-sep" />
+      <button onClick={() => setUI({ dialog: { type: 'ddl' } })} title="Generate the database DDL of a physical model (F9)" data-testid="tb-ddl">DDL</button>
+      <button onClick={() => setUI({ dialog: { type: 'validate' } })} title="Validate the model (F7)">Validate</button>
+      <span className="tb-sep" />
       <button onClick={() => autoLayoutDiagram()} title="Arrange the diagram automatically">Auto layout</button>
       <button onClick={() => fitToWindow()} title="Fit to window (Ctrl+0)">Fit</button>
       <button onClick={() => zoomAt(0.8)} title="Zoom out" aria-label="Zoom out">−</button>
@@ -270,13 +297,15 @@ function SubmodelTabs() {
   const model = useStore((s) => activeModel(s));
   const subId = useStore((s) => s.ui.submodelId);
   return (
-    <div className="subtabs" role="tablist" aria-label="Submodels">
-      {model.submodels.map((s) => (
-        <button key={s.id} role="tab" aria-selected={s.id === subId} className={s.id === subId ? 'subtab on' : 'subtab'} onClick={() => selectModel(model.id, s.id)} onDoubleClick={() => !s.isMain && setUI({ dialog: { type: 'submodel', id: s.id } })}>
-          {s.name}
-        </button>
-      ))}
-      <button className="subtab add" title="New submodel" onClick={() => setUI({ dialog: { type: 'submodel' } })}>+</button>
+    <div className="subtabs">
+      <div className="subtab-list" role="tablist" aria-label="Submodels">
+        {model.submodels.map((s) => (
+          <button key={s.id} role="tab" aria-selected={s.id === subId} className={s.id === subId ? 'subtab on' : 'subtab'} onClick={() => selectModel(model.id, s.id)} onDoubleClick={() => !s.isMain && setUI({ dialog: { type: 'submodel', id: s.id } })}>
+            {s.name}
+          </button>
+        ))}
+      </div>
+      <button className="subtab add" title="New submodel" aria-label="New submodel" onClick={() => setUI({ dialog: { type: 'submodel' } })}>+</button>
     </div>
   );
 }
@@ -309,6 +338,11 @@ function DialogHost() {
     case 'lineage': return <LineageDialog key={dialog.id ?? 'all'} id={dialog.id} />;
     case 'crud': return <CrudDialog />;
     case 'schemaImport': return <SchemaImportDialog />;
+    case 'propertyDefs': return <PropertyDefsDialog />;
+    case 'bulk': return <BulkEditorDialog key={dialog.tab ?? 'attrs'} initial={dialog.tab ?? 'attrs'} />;
+    case 'report': return <ReportDialog key={dialog.format} format={dialog.format} />;
+    case 'roles': return <RolesDialog />;
+    case 'group': return <GroupEditor key={dialog.id} id={dialog.id} />;
   }
 }
 
@@ -327,11 +361,17 @@ function useShortcuts(): void {
         void saveDocument(ev.shiftKey);
         return;
       }
+      if (mod && key === 'p') {
+        ev.preventDefault();
+        if (!s.ui.dialog) printDiagram();
+        return;
+      }
       if (s.ui.dialog || typing) return;
       if (mod) {
         const map: Record<string, () => void> = {
           z: () => (ev.shiftKey ? redo() : undo()), y: redo, a: selectAll, d: duplicateSelection,
           o: () => void openDocument(), f: () => setUI({ dialog: { type: 'find' } }), '0': () => fitToWindow(),
+          c: () => void copySelection(), x: cutSelection, v: pasteClipboard, h: () => setUI({ dialog: { type: 'bulk', tab: 'find' } }),
         };
         if (map[key]) {
           ev.preventDefault();
@@ -353,6 +393,12 @@ function useShortcuts(): void {
       } else if (ev.key === 'F6') {
         ev.preventDefault();
         setUI({ dialog: { type: 'lineage', id: s.ui.selEntities.length === 1 ? s.ui.selEntities[0] : undefined } });
+      } else if (ev.key === 'F8') {
+        ev.preventDefault();
+        setUI({ dialog: { type: 'compare' } });
+      } else if (ev.key === 'F9') {
+        ev.preventDefault();
+        setUI({ dialog: { type: 'ddl' } });
       } else if (ev.key === 'F7') {
         ev.preventDefault();
         setUI({ dialog: { type: 'validate' } });

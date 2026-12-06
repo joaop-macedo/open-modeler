@@ -212,7 +212,7 @@ describe('validation: normal forms, class words, masking', () => {
     const a = (name: string, extra: object = {}) => ({ id: uid(), name, dataType: 'VARCHAR', length: 30, nullable: true, isPK: false, ...extra });
     e.attributes = [a('Contact ID', { isPK: true, nullable: false }), a('Phone 1'), a('Phone 2'), a('Phone_3'), a('Email', { tags: ['PII'] }), a('Tax Number', { tags: ['PII'], masking: 'hash' }), a('Line1 Address')];
     doc.naming.classWords = ['ID', 'Number', 'Name'];
-    const msgs = validateModel(m, {}, doc.naming).map((i) => `${i.severity}: ${i.message}`);
+    const msgs = validateModel(m, {}, { naming: doc.naming }).map((i) => `${i.severity}: ${i.message}`);
     expect(msgs).toContain('warning: "Contact" has a repeating group: Phone 1, Phone 2, Phone_3 (first normal form).');
     expect(msgs).toContain('info: "Contact.Email" does not end with a class word.');
     expect(msgs).not.toContain('info: "Contact.Tax Number" does not end with a class word.');
@@ -221,9 +221,9 @@ describe('validation: normal forms, class words, masking', () => {
     expect(msgs.some((x) => x.includes('Line1 Address') && x.includes('repeating'))).toBe(false);
     // class words are a logical-model rule: the physical model is not checked against them
     const phys = deriveModel(doc, m, 'physical', 'postgres', 'P');
-    expect(validateModel(phys, {}, doc.naming).some((i) => i.message.includes('class word'))).toBe(false);
+    expect(validateModel(phys, {}, { naming: doc.naming }).some((i) => i.message.includes('class word'))).toBe(false);
     // rules can be switched off like any other
-    const off = validateModel(m, { '"…" has a repeating group': 'off' }, doc.naming);
+    const off = validateModel(m, { '"…" has a repeating group': 'off' }, { naming: doc.naming });
     expect(off.some((i) => i.message.includes('repeating group'))).toBe(false);
   });
 });
@@ -296,7 +296,7 @@ describe('schema interchange: imports', () => {
     const swagger = { swagger: '2.0', info: { title: 'Old' }, definitions: { Thing: { type: 'object', properties: { id: { type: 'integer' } } } } };
     expect(importOpenApi(JSON.stringify(swagger)).model.entities.map((e) => e.name)).toEqual(['Thing']);
     expect(() => importOpenApi('{"a":1}')).toThrow(/Not an OpenAPI document/);
-    expect(() => importOpenApi('openapi: 3.0.0')).toThrow(/JSON/);
+    expect(() => importOpenApi('openapi: 3.0.0')).toThrow(/No object definitions/);
   });
 
   it('Avro: unions, logical types, nested records, arrays, enums', () => {
@@ -683,8 +683,9 @@ describe('reports and dictionary', () => {
     expect(html).toContain('mask: hash');
     expect(html).toContain('Join: <code>a = b</code>');
     const dict = dictionaryCsv(doc).split('\r\n');
-    expect(dict[0].endsWith('Masking,Retention,Properties')).toBe(true);
-    expect(dict.find((l) => l.includes('Email Address'))!.endsWith('hash,7 years,Source <system>=CRM')).toBe(true);
+    expect(dict[0].endsWith('Definition,Masking,Retention,Properties')).toBe(true);
+    expect(dict.find((l) => l.includes('Email Address'))!.endsWith('hash,,')).toBe(true);
+    expect(dict.find((l) => l.includes(',Customer,,'))!.endsWith('7 years,Source <system>=CRM')).toBe(true);
     expect(stmCsv(doc).split('\r\n')[1].endsWith('a = b,x,y')).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 export type Id = string;
-export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake' | 'bigquery' | 'redshift' | 'databricks' | 'synapse' | 'fabric' | 'teradata' | 'db2' | 'hana';
+export type Platform = 'sqlserver' | 'postgres' | 'mysql' | 'oracle' | 'snowflake' | 'bigquery' | 'redshift' | 'databricks' | 'synapse' | 'fabric' | 'teradata' | 'db2' | 'hana' | 'hive';
 export type ModelKind = 'conceptual' | 'logical' | 'physical';
 export const KIND_LABEL: Record<ModelKind, string> = { conceptual: 'Conceptual', logical: 'Logical', physical: 'Physical' };
 
@@ -27,7 +27,7 @@ export type RelType = 'identifying' | 'non-identifying' | 'many-to-many';
 export type Cardinality = 'zero-or-more' | 'one-or-more' | 'zero-or-one' | 'exactly-one';
 export type RefAction = 'NO ACTION' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT';
 
-export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake', 'bigquery', 'redshift', 'databricks', 'synapse', 'fabric', 'teradata', 'db2', 'hana'];
+export const PLATFORMS: Platform[] = ['sqlserver', 'postgres', 'mysql', 'oracle', 'snowflake', 'bigquery', 'redshift', 'databricks', 'synapse', 'fabric', 'teradata', 'db2', 'hana', 'hive'];
 export const PLATFORM_LABEL: Record<Platform, string> = {
   sqlserver: 'Microsoft SQL Server',
   postgres: 'PostgreSQL',
@@ -42,6 +42,7 @@ export const PLATFORM_LABEL: Record<Platform, string> = {
   teradata: 'Teradata',
   db2: 'IBM Db2 (LUW)',
   hana: 'SAP HANA',
+  hive: 'Apache Hive',
 };
 export const REF_ACTIONS: RefAction[] = ['NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT', 'RESTRICT'];
 export const CARDINALITIES: Cardinality[] = ['zero-or-more', 'one-or-more', 'zero-or-one', 'exactly-one'];
@@ -90,6 +91,8 @@ export interface CheckConstraint {
   name: string;
   /** Boolean SQL expression, without the surrounding CHECK ( ). */
   expression: string;
+  /** Set when the check was generated from a domain (its value list or its rule) for one column. */
+  generated?: { domainId: Id; attrId: Id; kind: 'values' | 'rule' };
 }
 
 export interface IndexDef {
@@ -103,6 +106,8 @@ export interface IndexDef {
   where?: string;
   /** Non-key columns stored in the index (INCLUDE). */
   includeIds?: Id[];
+  /** Key columns sorted in descending order. */
+  descIds?: Id[];
 }
 
 export interface Entity {
@@ -162,6 +167,8 @@ export interface Relationship {
   sourceId?: Id;
   /** Set when this relationship is a supertype -> subtype link of a subtype cluster. */
   clusterId?: Id;
+  /** Document stores: the child is stored inside the parent document (MongoDB containment). */
+  embedded?: boolean;
 }
 
 /** Supertype/subtype (generalization) cluster. Its members are the relationships carrying its id. */
@@ -233,6 +240,9 @@ export interface DataModel {
   baselineAt?: string;
   clusters?: SubtypeCluster[];
   objects?: SchemaObject[];
+  /** Physical models: database roles and privileges, generated as CREATE ROLE and GRANT. */
+  roles?: Role[];
+  groups?: EntityGroup[];
 }
 
 /** Business glossary term. */
@@ -292,6 +302,42 @@ export interface Domain {
   definition?: string;
   /** Reference values: the only values allowed. Becomes a CHECK ... IN (...) on physical columns. */
   values?: string[];
+  /** Validation rule as a boolean SQL expression on the word VALUE, e.g. "VALUE > 0". */
+  rule?: string;
+  /** Declare the domain as a database type where the platform has one (PostgreSQL domain, SQL Server alias type). */
+  dbType?: boolean;
+}
+
+export type PropertyType = 'text' | 'number' | 'date' | 'boolean' | 'list';
+export const PROPERTY_TYPES: PropertyType[] = ['text', 'number', 'date', 'boolean', 'list'];
+
+/** Definition of a user-defined property: its type, where it applies, and whether it is required. */
+export interface PropertyDef {
+  id: Id;
+  name: string;
+  type: PropertyType;
+  /** Allowed values of a list property. */
+  options?: string[];
+  appliesTo: 'entity' | 'attribute' | 'both';
+  required?: boolean;
+  description?: string;
+}
+
+/** Database role and its object privileges (S = select, I = insert, U = update, D = delete). */
+export interface Role {
+  id: Id;
+  name: string;
+  description?: string;
+  privileges: { entityId: Id; ops: string }[];
+}
+
+/** Business data object: a named group of entities drawn as a container on the diagram. */
+export interface EntityGroup {
+  id: Id;
+  name: string;
+  entityIds: Id[];
+  color?: string;
+  description?: string;
 }
 
 export interface NamingStandards {
@@ -323,4 +369,5 @@ export interface ModelDocument {
   /** Validation rule overrides: rule id -> severity, or 'off'. */
   rules?: Record<string, 'error' | 'warning' | 'info' | 'off'>;
   processes?: BusinessProcess[];
+  propertyDefs?: PropertyDef[];
 }

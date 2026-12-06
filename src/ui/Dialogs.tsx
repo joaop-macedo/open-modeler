@@ -6,7 +6,7 @@ import { CARDINALITIES, KIND_LABEL, NOTATIONS, PLATFORM_LABEL, PLATFORMS, REF_AC
 import type { SubtypeStrategy } from '../core/subtypes';
 import { applyOps, compareModels, describeOp, opsToSql } from '../core/compare';
 import { formatType, LOGICAL_TYPES } from '../core/datatypes';
-import { DEFAULT_DDL, generateDDL, type DdlOptions } from '../core/ddl';
+import { DEFAULT_DDL, domainTypeName, generateDDL, type DdlOptions } from '../core/ddl';
 import {
   addSubmodel, applyDomains, convertModelPlatform, createModel, deleteRelationship, setSubmodelEntities,
   updateRelationship,
@@ -38,7 +38,7 @@ const modelLabel = (m: { name: string; kind: ModelKind; platform?: Platform }): 
 function ScriptBox({ text, fileName }: { text: string; fileName: string }) {
   return (
     <>
-      <textarea className="code" readOnly value={text} rows={16} spellCheck={false} data-testid="script" />
+      <textarea className="code" readOnly value={text} rows={16} spellCheck={false} aria-label="Generated script" data-testid="script" />
       <div className="row end">
         <button onClick={async () => toast((await copyText(text)) ? 'Copied to clipboard' : 'Copy failed')}>Copy</button>
         <button onClick={() => void saveFile(fileName, text, SQL_FILE)}>Save as .sql…</button>
@@ -58,6 +58,7 @@ export function RelationshipEditor({ id }: { id: Id }) {
   const [inversePhrase, setInverse] = useState(rel?.inversePhrase ?? '');
   const [onDelete, setOnDelete] = useState<RefAction>(rel?.onDelete ?? 'NO ACTION');
   const [onUpdate, setOnUpdate] = useState<RefAction>(rel?.onUpdate ?? 'NO ACTION');
+  const [embedded, setEmbedded] = useState(rel?.embedded ?? false);
   if (!rel) return null;
   const parent = model.entities.find((e) => e.id === rel.parentId);
   const child = model.entities.find((e) => e.id === rel.childId);
@@ -68,6 +69,7 @@ export function RelationshipEditor({ id }: { id: Id }) {
       note = updateRelationship(m, id, {
         name: name.trim() || rel.name, type, optional, cardinality,
         verbPhrase: verbPhrase.trim() || undefined, inversePhrase: inversePhrase.trim() || undefined, onDelete, onUpdate,
+        embedded: embedded || undefined,
       });
     });
     if (note) toast(note);
@@ -119,6 +121,12 @@ export function RelationshipEditor({ id }: { id: Id }) {
           <select value={onUpdate} onChange={(e) => setOnUpdate(e.target.value as RefAction)}>{REF_ACTIONS.map((a) => <option key={a}>{a}</option>)}</select>
         </Field>
       </div>
+      <Check
+        label="Embed the child inside the parent document (MongoDB containment)"
+        checked={embedded && type !== 'many-to-many' && !recursive}
+        disabled={type === 'many-to-many' || recursive}
+        onChange={setEmbedded}
+      />
       <table className="grid static">
         <thead><tr><th>Parent key</th><th>Child foreign key</th><th>Type</th></tr></thead>
         <tbody>
@@ -261,16 +269,17 @@ export function ModelDialog({ id }: { id: Id }) {
 export function DdlDialog() {
   const model = useStore((s) => activeModel(s));
   const selection = useStore((s) => s.ui.selEntities);
+  const domains = useStore((s) => s.doc.domains);
   const [opts, setOpts] = useState<DdlOptions>(DEFAULT_DDL);
   const [onlySelected, setOnlySelected] = useState(false);
   const script = useMemo(() => {
     if (model.kind !== 'physical') return '';
     try {
-      return generateDDL(model, opts, onlySelected && selection.length ? selection : undefined);
+      return generateDDL(model, { ...opts, domains }, onlySelected && selection.length ? selection : undefined);
     } catch (err) {
       return `-- ${(err as Error).message}`;
     }
-  }, [model, opts, onlySelected, selection]);
+  }, [model, opts, onlySelected, selection, domains]);
   const set = (patch: Partial<DdlOptions>) => setOpts((o) => ({ ...o, ...patch }));
   if (model.kind !== 'physical') {
     return (
@@ -445,8 +454,9 @@ export function ValidateDialog() {
   const model = useStore((s) => activeModel(s));
   const rules = useStore((s) => s.doc.rules);
   const naming = useStore((s) => s.doc.naming);
+  const propertyDefs = useStore((s) => s.doc.propertyDefs);
   const [showInfo, setShowInfo] = useState(false);
-  const issues = useMemo(() => validateModel(model, rules, naming), [model, rules, naming]);
+  const issues = useMemo(() => validateModel(model, rules, { naming, propertyDefs }), [model, rules, naming, propertyDefs]);
   const setRule = (rule: string, level: Severity | 'off' | '') =>
     updateDoc((d) => {
       const next = { ...(d.rules ?? {}) };
@@ -563,6 +573,13 @@ export function DomainsDialog() {
             <Field label="Reference values (one per line). Physical models get a CHECK ... IN (...) on every bound column." wide>
               <LinesField key={current.id} value={current.values} rows={4} placeholder={'e.g.\nNEW\nPAID\nSHIPPED'} testId="domain-values" onChange={(values) => patch({ values })} />
             </Field>
+            <Field label="Rule: a condition on the word VALUE. Physical models get it as a CHECK on every bound column." wide>
+              <input className="mono" value={current.rule ?? ''} maxLength={4000} placeholder="e.g. VALUE > 0" data-testid="domain-rule" onChange={(e) => patch({ rule: e.target.value || undefined })} />
+            </Field>
+            <Check
+              label={`Declare as a database type where the platform has one (PostgreSQL CREATE DOMAIN, SQL Server CREATE TYPE), named ${domainTypeName(current)}`}
+              checked={!!current.dbType} onChange={(v) => patch({ dbType: v || undefined })}
+            />
           </div>
         ) : (
           <div className="form-pane muted">Select or add a domain.</div>
@@ -739,6 +756,9 @@ const SHORTCUTS: [string, string][] = [
   ['E, R, I, O, M, S, V, N', 'Tools: Entity, Identifying, Non-identifying mandatory, Optional, Many-to-many, Subtype, View, Note'],
   ['Drag a relationship line', 'Move its middle segment (Layout > Reset Line Routing undoes all)'],
   ['F4, F6, F7', 'Lineage and impact of the selected entity; lineage diagram; validate the model'],
+  ['F8, F9', 'Compare and merge; generate the database DDL'],
+  ['Ctrl+C, Ctrl+X, Ctrl+V', 'Copy, cut and paste entities, also into another model (types are converted)'],
+  ['Ctrl+H, Ctrl+P', 'Find and replace across the model; print the diagram'],
   ['Shift + click with a tool', 'Keep the tool active for the next object'],
   ['Delete', 'Delete the selection (in a submodel: remove from the submodel; Shift+Delete deletes from the model)'],
   ['Ctrl+Z / Ctrl+Y', 'Undo / redo (200 steps)'],
@@ -750,7 +770,7 @@ const SHORTCUTS: [string, string][] = [
 
 export function HelpDialog() {
   return (
-    <Modal title="Help" width={720} footer={<button onClick={closeDialog}>Close</button>}>
+    <Modal title="Help - Modeler 1.0.0" width={720} footer={<button onClick={closeDialog}>Close</button>}>
       <p>
         Work top-down: design a <b>logical</b> model, <b>Model &gt; Generate Physical Model</b> for a platform, then <b>Tools &gt; Generate Database (DDL)</b>.
         Or bottom-up: <b>Tools &gt; Reverse Engineer</b> a DDL script, then <b>Tools &gt; Compare and Merge</b> it with your model to get an ALTER script.

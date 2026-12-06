@@ -5,7 +5,7 @@
   --chrome-2: #2b3950;
   --line: #d5dbe5;
   --text: #1c2533;
-  --muted: #667387;
+  --muted: #5f6b7e;
   --accent: #0f766e;
   --accent-2: #0b5d57;
   --sel: #d7efec;
@@ -86,14 +86,17 @@ textarea { resize: vertical; width: 100%; }
 .tree-item.add { color: var(--accent-2); }
 
 .workspace { display: grid; grid-template-rows: 1fr auto; min-width: 0; min-height: 0; }
-.canvas-host { position: relative; min-height: 0; overflow: hidden; background: #fff; }
-.canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
+.canvas-host { position: relative; min-height: 0; overflow: hidden; background: #fff; contain: strict; }
+/* Own compositing layer: panning and dragging repaint the diagram only, never the rest of the window. */
+.canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; will-change: transform; }
 .canvas text { user-select: none; pointer-events: none; }
 .canvas [data-eid] { cursor: move; }
 .canvas [data-rid] { cursor: pointer; }
 .canvas-hint { position: absolute; top: 38%; left: 50%; transform: translateX(-50%); max-width: 460px; text-align: center; color: var(--muted); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .canvas-banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #fff7e6; border: 1px solid #f0c36d; color: #7a4b00; border-radius: 14px; padding: 4px 14px; pointer-events: none; }
-.overview { position: absolute; right: 12px; bottom: 12px; background: rgba(255, 255, 255, 0.94); border: 1px solid #aab4c3; border-radius: 4px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12); cursor: crosshair; touch-action: none; }
+.overview { position: absolute; right: 12px; bottom: 12px; background: rgba(255, 255, 255, 0.94); border: 1px solid #aab4c3; border-radius: 4px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12); cursor: crosshair; touch-action: none; overflow: hidden; box-sizing: content-box; }
+.overview .ov-layer { position: absolute; left: 0; top: 0; display: block; }
+.overview .ov-view { will-change: transform; }
 .subtabs { display: flex; gap: 2px; padding: 3px 6px 0; background: #e9edf3; border-top: 1px solid var(--line); overflow-x: auto; }
 .subtab { border-radius: 0 0 5px 5px; border-top: 0; background: #dfe5ed; white-space: nowrap; }
 .subtab.on { background: #fff; font-weight: 600; border-color: #aab4c3; }
@@ -160,6 +163,8 @@ textarea.code { white-space: pre; background: #f9fafc; }
 .list.tall { max-height: 46vh; margin-top: 8px; }
 .list-item { border: 0; border-radius: 0; background: none; text-align: left; padding: 4px 8px; }
 .list-item.sel { background: var(--sel); }
+.list-item.sel .muted, tr.sel .muted { color: #4a5567; }
+.subtab-list { display: flex; gap: 2px; }
 .checklist { border: 1px solid var(--line); border-radius: 4px; max-height: 36vh; overflow: auto; padding: 6px 10px; display: flex; flex-direction: column; }
 .checklist .check { padding-bottom: 2px; }
 .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); background: #1f2a3a; color: #fff; padding: 8px 16px; border-radius: 6px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.3); z-index: 200; max-width: 70vw; }
@@ -203,3 +208,28 @@ table.crud td.crud-cell { white-space: nowrap; text-align: center; border-left: 
 .crud-op { padding: 0 3px; margin: 0 1px; font-size: 11px; min-width: 17px; border-color: transparent; color: #a3adbb; background: none; }
 .crud-op.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
 .crud-op.on:hover:not(:disabled) { background: var(--accent-2); }
+
+/* 1.0 */
+.props-row.typed { align-items: center; }
+.props-row.typed > span:first-child { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-wrap { max-height: 46vh; }
+.roles-wrap { max-height: 44vh; }
+.modal-footer.inline { margin-top: 8px; padding: 10px 0 0; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+.diff-list.tall { max-height: 40vh; }
+.diff.drop { border-left-color: #b42318; opacity: 0.75; }
+#print-root { display: none; }
+@media print {
+  body.printing-diagram { overflow: visible; background: #fff; }
+  body.printing-diagram #root { display: none; }
+  body.printing-diagram #print-root { display: block; }
+  body.printing-diagram #print-root svg { width: 100%; height: auto; }
+  body.printing-diagram .print-title { font: 600 13px "Segoe UI", system-ui, sans-serif; margin: 0 0 6px; color: #1c2533; }
+  @page { size: landscape; margin: 10mm; }
+}
+
+/* Report builder */
+.report-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.report-cols fieldset { border: 1px solid var(--line, #cbd5e1); border-radius: 6px; padding: 8px 12px; max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.report-cols legend { font-weight: 600; padding: 0 4px; }
+.row.tight { gap: 6px; margin-bottom: 4px; }
+.binary-file { border: 1px dashed var(--line, #cbd5e1); border-radius: 6px; padding: 12px 16px; display: flex; align-items: center; gap: 12px; justify-content: space-between; }

@@ -1,5 +1,5 @@
 // Interchange with other schema formats.
-// Imports: JSON Schema, OpenAPI (JSON), Avro, Protocol Buffers, dbt manifest.
+// Imports: JSON Schema, OpenAPI, Avro, Protocol Buffers, dbt manifest, Apache Parquet (footer).
 // Exports: Avro schemas, MongoDB collection validators.
 // Every input is untrusted text: it is parsed, walked with depth and size limits, and only
 // plain values are copied into the model.
@@ -7,7 +7,10 @@ import type { Attribute, DataModel, Entity, Mapping, Platform, Relationship } fr
 import { convertType, parseType, toPlatformType } from './datatypes';
 import { layoutEntities } from './layout';
 import { addRelationship, createModel, fkAttrIds, mainSubmodel, syncForeignKeys } from './model';
-import { uid, uniqueName } from './util';
+import { NameSet, uid, uniqueName } from './util';
+import { readParquetMeta, type ParquetElement, type ParquetNode } from './parquet';
+import { parse as parseYamlText } from 'yaml';
+import { importDbml } from './dbml';
 
 export interface InteropResult {
   model: DataModel;
@@ -52,12 +55,29 @@ interface Link {
   parentField?: string;
 }
 
+/** YAML 1.2 (core schema) with alias expansion capped; no custom tags are executed. */
+export function parseYaml(source: string): unknown {
+  return parseYamlText(source, { schema: 'core', version: '1.2', uniqueKeys: true, maxAliasCount: 100, prettyErrors: false, logLevel: 'error' });
+}
+
+/** JSON first; YAML when the text is not JSON (OpenAPI and JSON Schema are often written in YAML). */
 function parseJson(source: string, what: string): unknown {
   try {
     return JSON.parse(source);
   } catch {
-    throw new Error(`Not valid JSON: this does not look like ${what}.`);
+    // not JSON
   }
+  if (/^\s*[{[]/.test(source)) throw new Error(`Not valid JSON: this does not look like ${what}.`);
+  let value: unknown;
+  try {
+    value = parseYaml(source);
+  } catch (err) {
+    const why = err instanceof Error ? err.message.split('\n')[0].slice(0, 160) : '';
+    throw new Error(`Not valid JSON or YAML${why ? ` (${why})` : ''}: this does not look like ${what}.`);
+  }
+  // Plain text is valid YAML (a single string): treat it as what it is, not a document.
+  if (!isObj(value) && !Array.isArray(value)) throw new Error(`Not valid JSON or YAML: this does not look like ${what}.`);
+  return value;
 }
 
 const titleCase = (s: string): string =>
@@ -79,6 +99,8 @@ function detectKey(shape: Shape): void {
 function build(name: string, kind: 'logical' | 'physical', platform: Platform | undefined, shapes: Shape[], links: Link[], notes: string[]): InteropResult {
   const model = createModel(kind, name, platform);
   const entityOf = new Map<string, Entity>();
+  const entityNames = new NameSet();
+  const relNames = new NameSet();
   for (const shape of shapes.slice(0, MAX_ENTITIES)) {
     const names: string[] = [];
     const attributes: Attribute[] = [];
@@ -91,7 +113,7 @@ function build(name: string, kind: 'logical' | 'physical', platform: Platform | 
       });
     }
     const entity: Entity = {
-      id: uid(), kind: 'table', name: uniqueName(shape.name || 'Entity', model.entities.map((e) => e.name), '_'),
+      id: uid(), kind: 'table', name: entityNames.take(shape.name || 'Entity', '_'),
       schema: shape.schema, definition: shape.definition, attributes, indexes: [],
     };
     shape.fields.slice(0, MAX_FIELDS).forEach((f, i) => {
@@ -130,7 +152,7 @@ function build(name: string, kind: 'logical' | 'physical', platform: Platform | 
       ca.length = pa.length;
       ca.scale = pa.scale;
       const rel: Relationship = {
-        id: uid(), name: uniqueName(`FK_${child.name}_${parent.name}`, model.relationships.map((r) => r.name), '_'),
+        id: uid(), name: relNames.take(`FK_${child.name}_${parent.name}`, '_'),
         parentId: parent.id, childId: child.id, type: 'non-identifying', optional: ca.nullable, cardinality: 'zero-or-more',
         onDelete: 'NO ACTION', onUpdate: 'NO ACTION', pairs: [{ parentAttrId: pa.id, childAttrId: ca.id, migrated: false }],
       };
@@ -324,7 +346,7 @@ export function importJsonSchema(source: string, name = 'JSON Schema'): InteropR
 
 /** OpenAPI 3.x or Swagger 2.0 document in JSON: every schema under components.schemas / definitions. */
 export function importOpenApi(source: string, name = 'API'): InteropResult {
-  const root = parseJson(source, 'an OpenAPI document in JSON (convert YAML to JSON first)');
+  const root = parseJson(source, 'an OpenAPI document');
   if (!isObj(root) || (typeof root.openapi !== 'string' && typeof root.swagger !== 'string')) {
     throw new Error('Not an OpenAPI document: the "openapi" (or "swagger") version field is missing.');
   }
@@ -705,34 +727,196 @@ export function importDbtManifest(source: string, name = 'dbt project'): Interop
   return result;
 }
 
-export type InteropFormat = 'jsonschema' | 'openapi' | 'avro' | 'protobuf' | 'dbt';
-export const INTEROP_FORMATS: { id: InteropFormat; label: string; extensions: string }[] = [
+// --- Apache Parquet ---------------------------------------------------------------------------
+
+const REQUIRED = 0, OPTIONAL = 1, REPEATED = 2;
+const isGroup = (n: ParquetNode): boolean => n.children.length > 0 || n.el.type === undefined;
+const isList = (n: ParquetNode): boolean => n.el.logical?.kind === 'LIST' || n.el.convertedType === 3;
+const isMap = (n: ParquetNode): boolean => n.el.logical?.kind === 'MAP' || n.el.convertedType === 1 || n.el.convertedType === 2;
+
+function parquetInt(el: ParquetElement, physicalBits: 32 | 64): { type: string; length?: number; scale?: number } {
+  const CONVERTED: Record<number, [number, boolean]> = { 11: [8, false], 12: [16, false], 13: [32, false], 14: [64, false], 15: [8, true], 16: [16, true], 17: [32, true], 18: [64, true] };
+  const lt = el.logical?.kind === 'INTEGER' ? el.logical : undefined;
+  const [bits, signed] = lt && lt.bitWidth ? [lt.bitWidth, lt.signed !== false] : CONVERTED[el.convertedType ?? -1] ?? [physicalBits, true];
+  if (signed) return { type: bits <= 8 ? 'TINYINT' : bits <= 16 ? 'SMALLINT' : bits <= 32 ? 'INTEGER' : 'BIGINT' };
+  return bits <= 8 ? { type: 'SMALLINT' } : bits <= 16 ? { type: 'INTEGER' } : bits <= 32 ? { type: 'BIGINT' } : { type: 'DECIMAL', length: 20, scale: 0 };
+}
+
+/** Logical type of a Parquet leaf column. */
+function parquetType(el: ParquetElement, owner: string, notes: string[]): { type: string; length?: number; scale?: number } {
+  const lt = el.logical;
+  const ct = el.convertedType;
+  if (lt?.kind === 'DECIMAL' || ct === 5) {
+    const precision = lt?.precision ?? el.precision;
+    const scale = lt?.scale ?? el.scale ?? 0;
+    if (precision && precision > 0 && precision <= 76) return { type: 'DECIMAL', length: precision, scale: Math.min(Math.max(scale, 0), precision) };
+    notes.push(`${owner}: decimal without a valid precision; imported as DECIMAL(38, 0).`);
+    return { type: 'DECIMAL', length: 38, scale: 0 };
+  }
+  switch (el.type) {
+    case 0: return { type: 'BOOLEAN' };
+    case 1:
+      if (lt?.kind === 'DATE' || ct === 6) return { type: 'DATE' };
+      if (lt?.kind === 'TIME' || ct === 7) return { type: 'TIME' };
+      return parquetInt(el, 32);
+    case 2:
+      if (lt?.kind === 'TIMESTAMP') return { type: lt.utc === false ? 'DATETIME' : 'TIMESTAMPTZ' };
+      // The old converted timestamp annotations always meant instants in UTC.
+      if (ct === 9 || ct === 10) return { type: 'TIMESTAMPTZ' };
+      if (lt?.kind === 'TIME' || ct === 8) return { type: 'TIME' };
+      return parquetInt(el, 64);
+    case 3:
+      notes.push(`${owner}: INT96 is a legacy timestamp encoding; imported as DATETIME. Use TIMESTAMPTZ if the writer stored UTC instants (Spark does).`);
+      return { type: 'DATETIME' };
+    case 4: return { type: 'REAL' };
+    case 5: return { type: 'DOUBLE' };
+    case 6:
+      if (lt?.kind === 'STRING' || lt?.kind === 'ENUM' || ct === 0 || ct === 4) return { type: 'TEXT' };
+      if (lt?.kind === 'JSON' || ct === 19) return { type: 'JSON' };
+      return { type: 'BLOB' };
+    case 7:
+      if (lt?.kind === 'UUID') return { type: 'UNIQUEID' };
+      if (lt?.kind === 'FLOAT16') return { type: 'REAL' };
+      if (ct === 21) notes.push(`${owner}: INTERVAL has no portable SQL type; imported as BINARY(12).`);
+      return { type: 'BINARY', length: el.typeLength && el.typeLength > 0 && el.typeLength <= 65535 ? el.typeLength : undefined };
+    default:
+      notes.push(`${owner}: unknown physical type; kept as JSON.`);
+      return { type: 'JSON' };
+  }
+}
+
+/** The element of a LIST group, following the format's rules for older two-level lists. */
+function listElement(list: ParquetNode): { node: ParquetNode; optional: boolean } | null {
+  if (list.children.length !== 1) return null;
+  const repeated = list.children[0];
+  if (repeated.el.repetition !== REPEATED) return null;
+  if (!isGroup(repeated)) return { node: repeated, optional: false };
+  if (repeated.children.length > 1 || repeated.el.name === 'array' || repeated.el.name === `${list.el.name}_tuple`) return { node: repeated, optional: false };
+  const el = repeated.children[0];
+  return { node: el, optional: el.el.repetition === OPTIONAL };
+}
+
+/**
+ * Apache Parquet: the schema in the file footer becomes one entity; structures, lists and
+ * repeated fields become child entities linked by relationships, maps become JSON columns.
+ * `bytes` is the whole file or at least its footer and the 8 bytes after it.
+ */
+export function importParquet(bytes: Uint8Array, name = 'Parquet', tableName?: string): InteropResult {
+  const meta = readParquetMeta(bytes);
+  const notes: string[] = [];
+  const shapes = new Map<string, Shape>();
+  const links: Link[] = [];
+  const table = (shapeName: string, nodes: ParquetNode[], depth: number, definition?: string): string => {
+    if (depth > MAX_DEPTH) {
+      notes.push(`${shapeName}: nested too deeply; not imported.`);
+      return shapeName;
+    }
+    let unique = shapeName;
+    for (let k = 2; shapes.has(unique); k++) unique = `${shapeName}_${k}`;
+    const shape: Shape = { name: unique, definition, fields: [] };
+    shapes.set(unique, shape);
+    const child = (field: string, inner: ParquetNode[], optionalValue: boolean, leaf?: ParquetNode) => {
+      if (shapes.size >= MAX_ENTITIES) return;
+      const childName = `${unique} ${titleCase(field)}`;
+      if (leaf) {
+        let n = childName;
+        for (let k = 2; shapes.has(n); k++) n = `${childName}_${k}`;
+        const t = isGroup(leaf) ? { type: 'JSON' } : parquetType(leaf.el, `${n}.Value`, notes);
+        shapes.set(n, { name: n, fields: [{ name: 'Value', type: t.type, length: t.length, scale: t.scale, nullable: optionalValue }] });
+        links.push({ parent: unique, child: n, optional: false });
+        return;
+      }
+      links.push({ parent: unique, child: table(childName, inner, depth + 1), optional: false });
+    };
+    for (const node of nodes.slice(0, MAX_FIELDS)) {
+      const fname = node.el.name || 'field';
+      const owner = `${unique}.${fname}`;
+      if (isGroup(node)) {
+        if (isMap(node)) {
+          shape.fields.push({ name: fname, type: 'JSON', nullable: node.el.repetition !== REQUIRED, definition: 'Map of keys to values in the source file.' });
+          continue;
+        }
+        if (isList(node)) {
+          const el = listElement(node);
+          if (!el) {
+            notes.push(`${owner}: list with an unexpected layout; kept as JSON.`);
+            shape.fields.push({ name: fname, type: 'JSON', nullable: node.el.repetition !== REQUIRED });
+          } else if (isGroup(el.node) && !isList(el.node) && !isMap(el.node)) child(fname, el.node.children, false);
+          else child(fname, [], el.optional, el.node);
+          continue;
+        }
+        // A repeated group (old list form) or a structure: its fields go to a child entity.
+        child(fname, node.children, false);
+        continue;
+      }
+      if (node.el.repetition === REPEATED) {
+        child(fname, [], false, node);
+        continue;
+      }
+      const t = parquetType(node.el, owner, notes);
+      shape.fields.push({ name: fname, type: t.type, length: t.length, scale: t.scale, nullable: node.el.repetition !== REQUIRED });
+    }
+    if (nodes.length > MAX_FIELDS) notes.push(`${unique}: only the first ${MAX_FIELDS} of ${nodes.length} columns were imported.`);
+    detectKey(shape);
+    return unique;
+  };
+  if (!meta.root.children.length) throw new Error('The Parquet schema has no columns.');
+  const rows = meta.numRows.toString();
+  table(tableName || name, meta.root.children, 0, `Read from an Apache Parquet file footer (${rows} rows${meta.createdBy ? `, written by ${meta.createdBy}` : ''}).`);
+  return build(name, 'logical', undefined, [...shapes.values()], links, notes);
+}
+
+export type InteropFormat = 'jsonschema' | 'openapi' | 'avro' | 'protobuf' | 'dbt' | 'parquet' | 'dbml';
+export const INTEROP_FORMATS: { id: InteropFormat; label: string; extensions: string; binary?: boolean }[] = [
   { id: 'jsonschema', label: 'JSON Schema', extensions: '.json' },
-  { id: 'openapi', label: 'OpenAPI / Swagger (JSON)', extensions: '.json' },
+  { id: 'openapi', label: 'OpenAPI / Swagger', extensions: '.json,.yaml,.yml' },
   { id: 'avro', label: 'Avro schema', extensions: '.avsc,.json' },
   { id: 'protobuf', label: 'Protocol Buffers', extensions: '.proto' },
   { id: 'dbt', label: 'dbt manifest', extensions: '.json' },
+  { id: 'parquet', label: 'Apache Parquet (file schema)', extensions: '.parquet', binary: true },
+  { id: 'dbml', label: 'DBML (dbdiagram.io)', extensions: '.dbml' },
 ];
 
-export function importInterop(format: InteropFormat, source: string, name?: string): InteropResult {
+/** True when the bytes start like a Parquet file ("PAR1"). */
+export const isParquetBytes = (b: Uint8Array): boolean => b.length >= 4 && b[0] === 0x50 && b[1] === 0x41 && b[2] === 0x52 && b[3] === 0x31;
+
+/**
+ * Imports a schema file. Text formats take a string; Parquet takes the file bytes.
+ * `tableName` names the single table of a Parquet file (the file name without extension).
+ */
+export function importInterop(format: InteropFormat, source: string | Uint8Array, name?: string, tableName?: string): InteropResult {
   if (source.length > 64 * 1024 * 1024) throw new Error('File is too large.');
+  if (format === 'parquet') {
+    if (typeof source === 'string') throw new Error('A Parquet file is binary: open the file itself instead of pasting text.');
+    return importParquet(source, name, tableName);
+  }
+  const text = typeof source === 'string' ? source : new TextDecoder('utf-8').decode(source);
   switch (format) {
-    case 'jsonschema': return importJsonSchema(source, name);
-    case 'openapi': return importOpenApi(source, name);
-    case 'avro': return importAvro(source, name);
-    case 'protobuf': return importProtobuf(source, name);
-    case 'dbt': return importDbtManifest(source, name);
+    case 'jsonschema': return importJsonSchema(text, name);
+    case 'openapi': return importOpenApi(text, name);
+    case 'avro': return importAvro(text, name);
+    case 'protobuf': return importProtobuf(text, name);
+    case 'dbt': return importDbtManifest(text, name);
+    case 'dbml': return importDbml(text, name);
   }
 }
 
 /** Guesses the format of a schema file from its content. */
 export function detectInterop(source: string, fileName = ''): InteropFormat | null {
   if (/\.proto$/i.test(fileName) || /^\s*(syntax\s*=|package\s+[\w.]+\s*;|message\s+\w+\s*\{)/m.test(source.slice(0, 20000))) return 'protobuf';
+  if (/\.dbml$/i.test(fileName) || /^\s*(Table|Project|TableGroup|Enum)\s+("[^"\n]*"|[\w.]+)[^\n]*\{/im.test(source.slice(0, 20000))) {
+    if (!/^\s*[{[]/.test(source)) return 'dbml';
+  }
   let root: unknown;
   try {
     root = JSON.parse(source);
   } catch {
-    return null;
+    if (!/^\s*(openapi|swagger|\$schema|\$defs|definitions|properties|type|title)\s*:/m.test(source.slice(0, 20000))) return null;
+    try {
+      root = parseYaml(source);
+    } catch {
+      return null;
+    }
   }
   if (Array.isArray(root)) return root.some((r) => isObj(r) && r.type === 'record') ? 'avro' : null;
   if (!isObj(root)) return null;
@@ -791,34 +975,83 @@ export function avroSchema(model: DataModel): string {
   return JSON.stringify(records, null, 2) + '\n';
 }
 
-/** mongosh script: one collection per table with a $jsonSchema validator, plus its indexes. */
+const bsonOf = (model: DataModel, a: Attribute): { bson: string; length?: number; base: string } => {
+  const { base, length } = logicalOf(model, a);
+  let bson = 'string';
+  if (['INTEGER', 'SMALLINT', 'TINYINT'].includes(base)) bson = 'int';
+  else if (base === 'BIGINT') bson = 'long';
+  else if (['DECIMAL', 'NUMERIC', 'MONEY'].includes(base)) bson = 'decimal';
+  else if (['FLOAT', 'REAL', 'DOUBLE'].includes(base)) bson = 'double';
+  else if (base === 'BOOLEAN') bson = 'bool';
+  else if (['DATE', 'DATETIME', 'TIMESTAMP', 'TIMESTAMPTZ'].includes(base)) bson = 'date';
+  else if (['BINARY', 'VARBINARY', 'BLOB', 'UNIQUEID'].includes(base)) bson = 'binData';
+  else if (base === 'JSON') bson = 'object';
+  return { bson, length, base };
+};
+
+/**
+ * mongosh script: one collection per table with a $jsonSchema validator, plus its indexes.
+ * Relationships marked "embedded" put the child inside its parent document: as a subdocument
+ * when the child cardinality is zero-or-one or exactly-one, as an array of subdocuments otherwise.
+ */
 export function mongoValidators(model: DataModel): string {
   const out: string[] = [`// MongoDB collections for model "${model.name.replace(/[\r\n]/g, ' ')}". Run with mongosh.`];
+  const ents = new Map(model.entities.map((e) => [e.id, e]));
+  const embeds = new Map<string, Relationship[]>();
+  const embeddedChild = new Set<string>();
+  for (const r of model.relationships) {
+    if (!r.embedded || r.type === 'many-to-many' || r.parentId === r.childId) continue;
+    if (ents.get(r.parentId)?.kind !== 'table' || ents.get(r.childId)?.kind !== 'table' || embeddedChild.has(r.childId)) continue;
+    embeddedChild.add(r.childId);
+    embeds.set(r.parentId, [...(embeds.get(r.parentId) ?? []), r]);
+  }
+  // A table embedded only within a cycle of embeddings would never be written: keep it a collection.
+  const reached = new Set<string>();
+  const walk = (id: string) => {
+    if (reached.has(id)) return;
+    reached.add(id);
+    for (const r of embeds.get(id) ?? []) walk(r.childId);
+  };
+  for (const e of model.entities) if (e.kind === 'table' && !embeddedChild.has(e.id)) walk(e.id);
   for (const e of model.entities) {
-    if (e.kind !== 'table') continue;
+    if (e.kind !== 'table' || reached.has(e.id)) continue;
+    embeddedChild.delete(e.id);
+    walk(e.id);
+  }
+  const schemaOf = (e: Entity, skip: Set<string>, path: Set<string>): Record<string, unknown> => {
     const properties: Record<string, unknown> = {};
     const required: string[] = [];
     for (const a of e.attributes) {
-      const { base, length } = logicalOf(model, a);
-      let bson = 'string';
-      if (['INTEGER', 'SMALLINT', 'TINYINT'].includes(base)) bson = 'int';
-      else if (base === 'BIGINT') bson = 'long';
-      else if (['DECIMAL', 'NUMERIC', 'MONEY'].includes(base)) bson = 'decimal';
-      else if (['FLOAT', 'REAL', 'DOUBLE'].includes(base)) bson = 'double';
-      else if (base === 'BOOLEAN') bson = 'bool';
-      else if (['DATE', 'DATETIME', 'TIMESTAMP', 'TIMESTAMPTZ'].includes(base)) bson = 'date';
-      else if (['BINARY', 'VARBINARY', 'BLOB', 'UNIQUEID'].includes(base)) bson = 'binData';
-      else if (base === 'JSON') bson = 'object';
+      if (skip.has(a.id)) continue;
+      const { bson, length, base } = bsonOf(model, a);
       const p: Record<string, unknown> = { bsonType: a.nullable ? [bson, 'null'] : bson };
       if (bson === 'string' && /CHAR/.test(base) && length !== undefined && length > 0) p.maxLength = length;
       if (a.definition) p.description = a.definition;
       properties[a.name] = p;
       if (!a.nullable) required.push(a.name);
     }
+    for (const r of embeds.get(e.id) ?? []) {
+      const child = ents.get(r.childId)!;
+      if (path.has(child.id)) continue;
+      const name = uniqueName(child.name, Object.keys(properties), '_');
+      const inner = schemaOf(child, new Set(r.pairs.map((pp) => pp.childAttrId)), new Set([...path, child.id]));
+      const single = r.cardinality === 'zero-or-one' || r.cardinality === 'exactly-one';
+      const doc: Record<string, unknown> = single
+        ? { ...inner, bsonType: r.cardinality === 'exactly-one' ? 'object' : ['object', 'null'] }
+        : { bsonType: 'array', items: inner, ...(r.cardinality === 'one-or-more' ? { minItems: 1 } : {}) };
+      if (r.definition || r.verbPhrase) doc.description = r.definition ?? `${e.name} ${r.verbPhrase} ${child.name}`;
+      properties[name] = doc;
+      if (r.cardinality === 'exactly-one' || r.cardinality === 'one-or-more') required.push(name);
+    }
     const schema: Record<string, unknown> = { bsonType: 'object', title: e.name };
     if (e.definition) schema.description = e.definition;
     if (required.length) schema.required = required;
     schema.properties = properties;
+    return schema;
+  };
+  for (const e of model.entities) {
+    if (e.kind !== 'table' || embeddedChild.has(e.id)) continue;
+    const schema = schemaOf(e, new Set(), new Set([e.id]));
     out.push(`db.createCollection(${JSON.stringify(e.name)}, ${JSON.stringify({ validator: { $jsonSchema: schema } }, null, 2)});`);
     const keyDoc = (ids: string[]) =>
       Object.fromEntries(ids.map((id) => e.attributes.find((a) => a.id === id)?.name).filter((n): n is string => !!n).map((n) => [n, 1]));

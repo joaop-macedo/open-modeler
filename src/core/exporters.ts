@@ -1,8 +1,9 @@
 import type { DataModel, ModelDocument } from './types';
-import { KIND_LABEL } from './types';
+import { ENTITY_ROLES, KIND_LABEL } from './types';
 import { convertType, formatType } from './datatypes';
 import { validMappings } from './governance';
 import { fkAttrIds } from './model';
+import { DICTIONARY_COLUMNS } from './bulk';
 
 /**
  * One CSV cell. Besides quoting, values that a spreadsheet would run as a formula
@@ -18,30 +19,30 @@ export function csvCell(value: string | number | boolean | undefined): string {
 const csv = (rows: (string | number | boolean | undefined)[][]): string =>
   '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 
-/** Data dictionary as CSV (opens in Excel): one row per attribute of every live model. */
+/**
+ * Data dictionary as CSV (opens in Excel): one row per entity (Attribute empty) with the entity's
+ * own values, then one row per attribute with the attribute's. Edit it and import it back
+ * (importDictionaryCsv in bulk.ts): every value sits on the row of the object it belongs to.
+ */
 export function dictionaryCsv(doc: ModelDocument): string {
-  const rows: (string | number | boolean | undefined)[][] = [[
-    'Model', 'Model type', 'Platform', 'Entity', 'Role', 'Attribute', 'Data type', 'Nullable', 'Primary key',
-    'Foreign key', 'Default', 'Domain', 'Classification', 'Business term', 'Owner', 'Steward', 'Entity definition', 'Attribute definition',
-    'Masking', 'Retention', 'Properties',
-  ]];
-  const props = (...maps: (Record<string, string> | undefined)[]) =>
-    maps.flatMap((m) => Object.entries(m ?? {}).map(([k, v]) => `${k}=${v}`)).join('; ');
+  const rows: (string | number | boolean | undefined)[][] = [[...DICTIONARY_COLUMNS]];
   const domain = new Map(doc.domains.map((d) => [d.id, d.name]));
   const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
+  const props = (m?: Record<string, string>) => Object.entries(m ?? {}).map(([k, v]) => `${k}=${v}`).join('; ');
   for (const m of doc.models) {
     if (m.baselineOf) continue;
     const fk = fkAttrIds(m);
     for (const e of m.entities) {
-      const head = [m.name, KIND_LABEL[m.kind], m.platform ?? '', e.schema ? `${e.schema}.${e.name}` : e.name, e.role ?? ''];
-      const tail = [e.owner ?? '', e.steward ?? '', e.definition ?? ''];
-      if (!e.attributes.length) rows.push([...head, '', '', '', '', '', '', '', (e.tags ?? []).join('; '), term.get(e.termId ?? '') ?? '', ...tail, '', '', e.retention ?? '', props(e.props)]);
+      const head = [m.name, KIND_LABEL[m.kind], m.platform ?? '', e.schema ? `${e.schema}.${e.name}` : e.name];
+      rows.push([
+        ...head, '', ENTITY_ROLES.find((r) => r.role === e.role)?.label ?? '', '', '', '', '', '', '',
+        (e.tags ?? []).join('; '), term.get(e.termId ?? '') ?? '', e.owner ?? '', e.steward ?? '', e.definition ?? '', '', e.retention ?? '', props(e.props),
+      ]);
       for (const a of e.attributes) {
         rows.push([
-          ...head, a.name, formatType(a), a.nullable ? 'Y' : 'N', a.isPK ? 'Y' : '', fk.has(a.id) ? 'Y' : '', a.defaultValue ?? '',
-          domain.get(a.domainId ?? '') ?? '', [...(e.tags ?? []), ...(a.tags ?? [])].join('; '),
-          term.get(a.termId ?? e.termId ?? '') ?? '', ...tail, a.definition ?? '',
-          a.masking ?? '', e.retention ?? '', props(e.props, a.props),
+          ...head, a.name, '', formatType(a), a.nullable ? 'Y' : 'N', a.isPK ? 'Y' : '', fk.has(a.id) ? 'Y' : '', a.defaultValue ?? '',
+          domain.get(a.domainId ?? '') ?? '', (a.tags ?? []).join('; '), term.get(a.termId ?? '') ?? '', '', '', a.definition ?? '',
+          a.masking ?? '', '', props(a.props),
         ]);
       }
     }

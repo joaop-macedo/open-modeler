@@ -163,64 +163,71 @@ function pickSides(p: Rect, c: Rect): [Side, Side] {
  * `bends` moves the middle segment of a line away from the half-way position (manual routing).
  */
 export function computeRoutes(rels: Relationship[], rects: Map<Id, Rect>, bends?: Record<Id, number>): Map<Id, Route> {
-  interface End {
-    relId: Id;
-    end: 'p' | 'c';
-    other: number;
-  }
-  const sides = new Map<Id, [Side, Side]>();
-  const anchors = new Map<string, End[]>();
+  // Hot path while boxes are dragged on large models: plain arrays and per-entity side lists,
+  // no string keys. Anchors on one side of a box are spread evenly, ordered by where the other
+  // end of each line is (then by relationship id, so the order is stable).
+  const n = rels.length;
+  const sideP: Side[] = new Array(n);
+  const sideC: Side[] = new Array(n);
+  const pts = new Float64Array(n * 4); // parent x, y, child x, y
+  const live = new Uint8Array(n);
+  interface End { i: number; child: boolean; other: number; id: Id }
+  const lists = new Map<Id, Partial<Record<Side, End[]>>>();
   const push = (entityId: Id, side: Side, e: End) => {
-    const key = `${entityId}|${side}`;
-    const list = anchors.get(key);
-    if (list) list.push(e);
-    else anchors.set(key, [e]);
+    let bySide = lists.get(entityId);
+    if (!bySide) lists.set(entityId, (bySide = {}));
+    (bySide[side] ??= []).push(e);
   };
-  for (const r of rels) {
+  for (let i = 0; i < n; i++) {
+    const r = rels[i];
     const p = rects.get(r.parentId);
     const c = rects.get(r.childId);
     if (!p || !c) continue;
-    const s: [Side, Side] = r.parentId === r.childId ? ['r', 't'] : pickSides(p, c);
-    sides.set(r.id, s);
-    const vertical = (side: Side) => side === 'l' || side === 'r';
-    push(r.parentId, s[0], { relId: r.id, end: 'p', other: vertical(s[0]) ? c.y + c.h / 2 : c.x + c.w / 2 });
-    push(r.childId, s[1], { relId: r.id, end: 'c', other: vertical(s[1]) ? p.y + p.h / 2 : p.x + p.w / 2 });
+    live[i] = 1;
+    const [sp, sc] = r.parentId === r.childId ? (['r', 't'] as [Side, Side]) : pickSides(p, c);
+    sideP[i] = sp;
+    sideC[i] = sc;
+    push(r.parentId, sp, { i, child: false, other: sp === 'l' || sp === 'r' ? c.y + c.h / 2 : c.x + c.w / 2, id: r.id });
+    push(r.childId, sc, { i, child: true, other: sc === 'l' || sc === 'r' ? p.y + p.h / 2 : p.x + p.w / 2, id: r.id });
   }
-  const anchorPoint = new Map<string, Point>();
-  for (const [key, list] of anchors) {
-    const [entityId, side] = key.split('|') as [Id, Side];
+  for (const [entityId, bySide] of lists) {
     const rect = rects.get(entityId)!;
-    list.sort((a, b) => a.other - b.other || (a.relId < b.relId ? -1 : 1));
-    list.forEach((e, i) => {
-      const t = (i + 1) / (list.length + 1);
-      const pt =
-        side === 'l' ? { x: rect.x, y: rect.y + rect.h * t }
-        : side === 'r' ? { x: rect.x + rect.w, y: rect.y + rect.h * t }
-        : side === 't' ? { x: rect.x + rect.w * t, y: rect.y }
-        : { x: rect.x + rect.w * t, y: rect.y + rect.h };
-      anchorPoint.set(`${e.relId}|${e.end}`, pt);
-    });
+    for (const side of ['l', 'r', 't', 'b'] as Side[]) {
+      const list = bySide[side];
+      if (!list) continue;
+      if (list.length > 1) list.sort((a, b) => a.other - b.other || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const k = list.length + 1;
+      for (let j = 0; j < list.length; j++) {
+        const t = (j + 1) / k;
+        const e = list[j];
+        const x = side === 'l' ? rect.x : side === 'r' ? rect.x + rect.w : rect.x + rect.w * t;
+        const y = side === 't' ? rect.y : side === 'b' ? rect.y + rect.h : rect.y + rect.h * t;
+        const o = e.i * 4 + (e.child ? 2 : 0);
+        pts[o] = x;
+        pts[o + 1] = y;
+      }
+    }
   }
   const routes = new Map<Id, Route>();
-  for (const r of rels) {
-    const s = sides.get(r.id);
-    if (!s) continue;
-    const a = anchorPoint.get(`${r.id}|p`)!;
-    const b = anchorPoint.get(`${r.id}|c`)!;
+  for (let i = 0; i < n; i++) {
+    if (!live[i]) continue;
+    const r = rels[i];
+    const a = { x: pts[i * 4], y: pts[i * 4 + 1] };
+    const b = { x: pts[i * 4 + 2], y: pts[i * 4 + 3] };
     let points: Point[];
     if (r.parentId === r.childId) {
       const rect = rects.get(r.parentId)!;
       const out = rect.x + rect.w + 28;
       const top = rect.y - 28;
       points = [a, { x: out, y: a.y }, { x: out, y: top }, { x: b.x, y: top }, b];
-    } else if (s[0] === 'l' || s[0] === 'r') {
+    } else if (sideP[i] === 'l' || sideP[i] === 'r') {
       const mid = (a.x + b.x) / 2 + (bends?.[r.id] ?? 0);
       points = [a, { x: mid, y: a.y }, { x: mid, y: b.y }, b];
     } else {
       const mid = (a.y + b.y) / 2 + (bends?.[r.id] ?? 0);
       points = [a, { x: a.x, y: mid }, { x: b.x, y: mid }, b];
     }
-    routes.set(r.id, { relId: r.id, points, parentSide: s[0], childSide: s[1] });
+    routes.set(r.id, { relId: r.id, points, parentSide: sideP[i], childSide: sideC[i] });
   }
   return routes;
 }

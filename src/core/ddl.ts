@@ -1,5 +1,5 @@
-import type { Attribute, DataModel, Entity, Id, IndexDef, IndexKind, Platform, RefAction, Relationship, SchemaObjectKind } from './types';
-import { formatType } from './datatypes';
+import type { Attribute, DataModel, Domain, Entity, Id, IndexDef, IndexKind, Platform, RefAction, Relationship, Role, SchemaObjectKind } from './types';
+import { convertType, formatType } from './datatypes';
 
 export interface DdlOptions {
   dropFirst: boolean;
@@ -7,6 +7,8 @@ export interface DdlOptions {
   indexes: boolean;
   comments: boolean;
   quoteAll: boolean;
+  /** The document's domains: needed for domains declared as database types. */
+  domains?: Domain[];
 }
 
 export const DEFAULT_DDL: DdlOptions = {
@@ -96,6 +98,12 @@ export const DIALECT: Record<Platform, Dialect> = {
   teradata: { ...BASE, nullKeyword: false, fkActions: false },
   db2: { ...BASE, nullKeyword: false },
   hana: { ...BASE, nameLimit: 127 },
+  // Apache Hive 3: keys are informational (DISABLE NOVALIDATE), no indexes, no identity columns.
+  hive: {
+    ...BASE, quote: 'backtick', identity: null, nullKeyword: false, pk: (_n, cols) => `PRIMARY KEY (${cols}) DISABLE NOVALIDATE`,
+    fk: 'declared', fkSuffix: ' DISABLE NOVALIDATE', fkActions: false, indexes: 'none', uniqueConstraint: ' DISABLE NOVALIDATE',
+    checks: 'none', comments: 'databricks', defaults: false, nameLimit: 128,
+  },
 };
 
 /** Maximum identifier length per platform. */
@@ -104,7 +112,7 @@ export const NAME_LIMIT: Record<Platform, number> = Object.fromEntries(
 ) as Record<Platform, number>;
 
 /** Platforms whose string literals use backslash escapes. */
-export const BACKSLASH_STRINGS: ReadonlySet<Platform> = new Set<Platform>(['mysql', 'bigquery', 'databricks']);
+export const BACKSLASH_STRINGS: ReadonlySet<Platform> = new Set<Platform>(['mysql', 'bigquery', 'databricks', 'hive']);
 
 export interface Named {
   schema?: string;
@@ -173,10 +181,10 @@ export class Script {
   }
 }
 
-export function columnDef(sql: Sql, a: Attribute, comments = true): string {
+export function columnDef(sql: Sql, a: Attribute, comments = true, typeName?: string): string {
   const d = sql.d;
   const identity = !!a.identity && d.identity !== null;
-  const parts = [sql.q(a.name), formatType(a)];
+  const parts = [sql.q(a.name), typeName ?? formatType(a)];
   if (identity && sql.platform !== 'mysql') parts.push(d.identity!);
   if (a.defaultValue && !identity && d.defaults !== false) parts.push(`DEFAULT ${a.defaultValue}`);
   if (!a.nullable || identity) parts.push('NOT NULL');
@@ -191,9 +199,9 @@ export function columnDef(sql: Sql, a: Attribute, comments = true): string {
 
 export const pkName = (e: Entity): string => e.pkName || `PK_${e.name}`;
 
-export function createTable(sql: Sql, e: Entity, comments = true): string {
+export function createTable(sql: Sql, e: Entity, comments = true, typeName?: (a: Attribute) => string | undefined): string {
   const d = sql.d;
-  const lines = e.attributes.map((a) => '    ' + columnDef(sql, a, comments));
+  const lines = e.attributes.map((a) => '    ' + columnDef(sql, a, comments, typeName?.(a)));
   const pk = e.attributes.filter((a) => a.isPK);
   if (pk.length && !d.pkByAlter) {
     let text = d.pk(sql.q(pkName(e)), sql.cols(pk.map((a) => a.name)));
@@ -205,8 +213,10 @@ export function createTable(sql: Sql, e: Entity, comments = true): string {
     for (const c of e.checks ?? []) lines.push(`    CONSTRAINT ${sql.q(c.name)} CHECK (${c.expression})`);
   }
   let stmt = `CREATE TABLE ${sql.qn(e)} (\n${lines.join(',\n')}\n)`;
+  // Hive takes its clauses in a fixed order: COMMENT comes before PARTITIONED BY, STORED AS...
+  if (sql.platform === 'hive' && comments && e.definition) stmt += `\nCOMMENT ${sql.str(e.definition)}`;
   if (e.storage?.trim()) stmt += `\n${e.storage.trim()}`;
-  if (comments && e.definition) {
+  if (comments && e.definition && sql.platform !== 'hive') {
     if (sql.platform === 'mysql') stmt += ` COMMENT=${sql.str(e.definition)}`;
     else if (d.comments === 'databricks') stmt += `\nCOMMENT ${sql.str(e.definition)}`;
     else if (d.comments === 'options') stmt += `\nOPTIONS(description=${sql.str(e.definition)})`;
@@ -228,10 +238,10 @@ export interface FkInfo {
   onUpdate: RefAction;
 }
 
-export function fkInfo(model: DataModel, r: Relationship): FkInfo | null {
+export function fkInfo(model: DataModel, r: Relationship, byId?: Map<Id, Entity>): FkInfo | null {
   if (r.type === 'many-to-many' || !r.pairs.length) return null;
-  const parent = model.entities.find((e) => e.id === r.parentId);
-  const child = model.entities.find((e) => e.id === r.childId);
+  const parent = byId ? byId.get(r.parentId) : model.entities.find((e) => e.id === r.parentId);
+  const child = byId ? byId.get(r.childId) : model.entities.find((e) => e.id === r.childId);
   if (!parent || !child) return null;
   const childCols: string[] = [];
   const parentCols: string[] = [];
@@ -282,14 +292,25 @@ export interface IndexInfo {
   kind?: IndexKind;
   where?: string;
   include?: string[];
+  /** Key columns sorted descending. */
+  desc?: string[];
 }
 
 export function indexInfo(e: Entity, ix: IndexDef): IndexInfo {
   const nameOf = (id: string) => e.attributes.find((a) => a.id === id)?.name;
   const cols = ix.attributeIds.map(nameOf).filter((n): n is string => !!n);
   const include = (ix.includeIds ?? []).map(nameOf).filter((n): n is string => !!n);
-  return { name: ix.name, unique: ix.unique, cols, kind: ix.kind, where: ix.where?.trim() || undefined, include: include.length ? include : undefined };
+  const desc = (ix.descIds ?? []).map(nameOf).filter((n): n is string => !!n && cols.includes(n));
+  return {
+    name: ix.name, unique: ix.unique, cols, kind: ix.kind, where: ix.where?.trim() || undefined,
+    include: include.length ? include : undefined, desc: desc.length ? desc : undefined,
+  };
 }
+
+/** Platforms whose CREATE INDEX takes ASC / DESC per column. */
+export const INDEX_DESC: ReadonlySet<Platform> = new Set<Platform>(['sqlserver', 'postgres', 'mysql', 'oracle', 'db2']);
+/** Index kinds whose columns have no sort order. */
+const UNORDERED: ReadonlySet<IndexKind> = new Set<IndexKind>(['hash', 'gin', 'gist', 'brin', 'fulltext', 'columnstore', 'bitmap']);
 
 /** Index features beyond a plain B-tree, per platform. Platforms not listed have none. */
 export const INDEX_FEATURES: Partial<Record<Platform, { kinds: IndexKind[]; where: boolean; include: boolean }>> = {
@@ -305,6 +326,7 @@ export function effectiveIndex(platform: Platform, ix: IndexInfo): IndexInfo {
   const feat = INDEX_FEATURES[platform];
   const kind = ix.kind && feat?.kinds.includes(ix.kind) ? ix.kind : undefined;
   const include = feat?.include && (!kind || kind === 'gist') && ix.include?.length ? ix.include : undefined;
+  const desc = INDEX_DESC.has(platform) && !(kind && UNORDERED.has(kind)) && ix.desc?.length ? ix.desc : undefined;
   return {
     name: ix.name,
     cols: ix.cols,
@@ -312,6 +334,7 @@ export function effectiveIndex(platform: Platform, ix: IndexInfo): IndexInfo {
     unique: ix.unique && !(kind && NEVER_UNIQUE.has(kind)),
     where: feat?.where && kind !== 'clustered' ? ix.where : undefined,
     include,
+    desc,
   };
 }
 
@@ -332,8 +355,9 @@ export function createIndexSql(sql: Sql, table: Named, requested: IndexInfo): st
       : ix.kind === 'fulltext' ? 'FULLTEXT '
       : '';
     const using = p === 'postgres' && ix.kind ? ` USING ${ix.kind}` : '';
+    const keyCols = ix.cols.map((c) => sql.q(c) + (ix.desc?.includes(c) ? ' DESC' : '')).join(', ');
     return (
-      `CREATE ${unique}${word}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)}${using} (${sql.cols(ix.cols)})` +
+      `CREATE ${unique}${word}INDEX ${sql.q(ix.name)} ON ${sql.qn(table)}${using} (${keyCols})` +
       (ix.include ? ` INCLUDE (${sql.cols(ix.include)})` : '') +
       (ix.where ? ` WHERE ${ix.where}` : '')
     );
@@ -497,14 +521,25 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
   if (opts.dropFirst) {
     for (const v of views) script.add(dropViewSql(sql, v));
     for (const t of [...tables].reverse()) script.add(dropTableSql(sql, t));
+    if (DOMAIN_TYPE_SUPPORT[platform]) {
+      const usedIds = new Set(tables.flatMap((t) => t.attributes.map((a) => a.domainId)).filter(Boolean));
+      for (const dm of (opts.domains ?? []).filter((x) => x.dbType && usedIds.has(x.id))) {
+        script.add(`DROP ${DOMAIN_TYPE_SUPPORT[platform] === 'domain' ? 'DOMAIN' : 'TYPE'} IF EXISTS ${sql.q(domainTypeName(dm))}`);
+      }
+    }
   }
   for (const o of objects) if (EARLY.includes(o.kind)) emitObject(o);
+  // Domains declared as database types come before the tables that use them.
+  const used = new Set(tables.flatMap((t) => t.attributes.map((a) => a.domainId)).filter(Boolean));
+  const typed = DOMAIN_TYPE_SUPPORT[platform] ? (opts.domains ?? []).filter((dm) => dm.dbType && used.has(dm.id)) : [];
+  for (const dm of typed) script.add(domainTypeSql(sql, dm));
+  const typeName = domainTyper(sql, typed);
   for (const t of tables) {
     if (!t.attributes.length) {
       script.comment(`Table ${t.name} has no columns and was skipped.`);
       continue;
     }
-    script.add(createTable(sql, t, opts.comments));
+    script.add(createTable(sql, t, opts.comments, typeName));
     if (d.pkByAlter && t.attributes.some((a) => a.isPK)) script.add(addPkSql(sql, t));
     if (d.defaults === false && t.attributes.some((a) => a.defaultValue)) script.comment(`Column defaults on ${t.name} skipped: not supported on ${platform}.`);
     if (t.checks?.length) {
@@ -525,10 +560,11 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
   }
   if (opts.foreignKeys) {
     const tableIds = new Set(tables.filter((t) => t.attributes.length).map((t) => t.id));
+    const byId = new Map(model.entities.map((e) => [e.id, e]));
     let skipped = 0;
     for (const r of model.relationships) {
       if (!tableIds.has(r.childId)) continue;
-      const fk = fkInfo(model, r);
+      const fk = fkInfo(model, r, byId);
       if (!fk) continue;
       const stmt = addFkSql(sql, fk);
       if (stmt) script.add(stmt);
@@ -546,6 +582,17 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
   }
   for (const o of objects) if (!EARLY.includes(o.kind) && o.kind !== 'grant') emitObject(o);
   for (const o of objects) if (o.kind === 'grant') emitObject(o);
+  const security = roleStatements(sql, model.roles ?? [], (id) => {
+    const e = model.entities.find((x) => x.id === id);
+    return e && inScope(e) ? e : undefined;
+  });
+  if (security.length) {
+    script.comment('Security: roles and privileges');
+    for (const s of security) {
+      if (s.startsWith('-- ')) script.comment(s.slice(3));
+      else script.add(s);
+    }
+  }
   if (model.postSql?.trim()) {
     script.comment('Post-deployment script');
     script.raw(model.postSql);
@@ -554,11 +601,11 @@ export function generateDDL(model: DataModel, options: Partial<DdlOptions> = {},
 }
 
 /** CREATE TABLE (+ indexes) for one table; used for the editor preview. */
-export function tableDDL(platform: Platform, e: Entity): string {
+export function tableDDL(platform: Platform, e: Entity, domains: Domain[] = []): string {
   const sql = new Sql(platform);
   if (e.kind === 'view') return `${createViewSql(sql, e)};\n`;
   if (!e.attributes.length) return '-- no columns yet\n';
-  const out = [createTable(sql, e) + ';'];
+  const out = [createTable(sql, e, true, domainTyper(sql, domains)) + ';'];
   if (sql.d.pkByAlter && e.attributes.some((a) => a.isPK)) out.push(addPkSql(sql, e) + ';');
   if (sql.d.checks === 'alter') for (const c of e.checks ?? []) out.push(addCheckSql(sql, e, c.name, c.expression)! + ';');
   for (const ix of e.indexes) {
@@ -569,3 +616,108 @@ export function tableDDL(platform: Platform, e: Entity): string {
 }
 
 export type { Relationship };
+
+// --- Domains as database types ---------------------------------------------------------------
+
+/** How a platform declares a domain as a type: a PostgreSQL domain (with its checks) or a SQL Server alias type. */
+export const DOMAIN_TYPE_SUPPORT: Partial<Record<Platform, 'domain' | 'alias'>> = { postgres: 'domain', sqlserver: 'alias' };
+
+/** Database name of a domain declared as a type: its name with every run of other characters turned into _. */
+export function domainTypeName(d: Domain): string {
+  const n = d.name.trim().replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  return /^[A-Za-z_]/.test(n) ? n : `D_${n || 'domain'}`;
+}
+
+const NUMERIC_TYPES = new Set(['INTEGER', 'SMALLINT', 'BIGINT', 'TINYINT', 'DECIMAL', 'NUMERIC', 'FLOAT', 'REAL', 'DOUBLE', 'MONEY']);
+
+/** CHECK expression limiting `column` to a domain's reference values, or null when it has none. */
+export function valuesCheck(domain: Domain, column: string): string | null {
+  const values = domain.values ?? [];
+  if (!values.length) return null;
+  const numeric = NUMERIC_TYPES.has(domain.dataType.toUpperCase()) && values.every((v) => /^-?\d+(\.\d+)?$/.test(v.trim()));
+  const list = values.map((v) => (numeric ? v.trim() : `'${v.replace(/'/g, "''")}'`));
+  return `${column} IN (${list.join(', ')})`;
+}
+
+/** A domain rule with the word VALUE replaced by `column` (outside string literals and quoted names). */
+export function ruleCheck(domain: Domain, column: string): string | null {
+  const rule = domain.rule?.trim();
+  if (!rule) return null;
+  let out = '';
+  let i = 0;
+  while (i < rule.length) {
+    const ch = rule[i];
+    if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
+      const close = ch === '[' ? ']' : ch;
+      let j = i + 1;
+      while (j < rule.length && rule[j] !== close) j++;
+      out += rule.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    const m = /^VALUE(?![A-Za-z0-9_$#])/i.exec(rule.slice(i));
+    const before = i > 0 ? rule[i - 1] : ' ';
+    if (m && !/[A-Za-z0-9_$#.]/.test(before)) {
+      out += column;
+      i += 5;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+export function domainTypeSql(sql: Sql, d: Domain): string {
+  const base = formatType(convertType(d, undefined, sql.platform));
+  const name = sql.q(domainTypeName(d));
+  if (DOMAIN_TYPE_SUPPORT[sql.platform] === 'alias') return `CREATE TYPE ${name} FROM ${base}`;
+  const parts = [`CREATE DOMAIN ${name} AS ${base}`];
+  const values = valuesCheck(d, 'VALUE');
+  if (values) parts.push(`CHECK (${values})`);
+  if (d.rule?.trim()) parts.push(`CHECK (${d.rule.trim()})`);
+  return parts.join(' ');
+}
+
+/** Column type override for columns bound to a domain declared as a database type. */
+export function domainTyper(sql: Sql, domains: Domain[]): ((a: Attribute) => string | undefined) | undefined {
+  if (!DOMAIN_TYPE_SUPPORT[sql.platform]) return undefined;
+  const typed = new Map(domains.filter((d) => d.dbType).map((d) => [d.id, d]));
+  if (!typed.size) return undefined;
+  return (a) => {
+    const d = a.domainId ? typed.get(a.domainId) : undefined;
+    return d ? sql.q(domainTypeName(d)) : undefined;
+  };
+}
+
+// --- Roles and privileges ----------------------------------------------------------------------
+
+const PRIVILEGE: Record<string, string> = { S: 'SELECT', I: 'INSERT', U: 'UPDATE', D: 'DELETE' };
+
+/**
+ * CREATE ROLE and GRANT statements. Lines starting with "-- " are comments for what the
+ * platform does not express in SQL. `entity` returns the object a privilege names, or
+ * undefined when it is out of scope.
+ */
+export function roleStatements(sql: Sql, roles: Role[], entity: (id: Id) => Entity | undefined): string[] {
+  const p = sql.platform;
+  const out: string[] = [];
+  for (const r of roles) {
+    const grants = r.privileges.map((g) => ({ e: entity(g.entityId), ops: g.ops })).filter((g) => g.e) as { e: Entity; ops: string }[];
+    if (p === 'bigquery') {
+      out.push(`-- Role ${r.name}: BigQuery grants access through IAM roles, not SQL roles; ${grants.length} privilege(s) not generated.`);
+      continue;
+    }
+    const grantee = p === 'snowflake' || p === 'redshift' || p === 'db2' || p === 'hive' ? `ROLE ${sql.q(r.name)}` : sql.q(r.name);
+    if (p === 'databricks') out.push(`-- Role ${r.name}: create the group in the Databricks account; grants follow.`);
+    else out.push(p === 'snowflake' ? `CREATE ROLE IF NOT EXISTS ${sql.q(r.name)}` : `CREATE ROLE ${sql.q(r.name)}`);
+    for (const g of grants) {
+      let privs = [...g.ops].map((l) => PRIVILEGE[l]).filter(Boolean);
+      if (p === 'databricks') privs = [...new Set(privs.map((x) => (x === 'SELECT' ? 'SELECT' : 'MODIFY')))];
+      if (!privs.length) continue;
+      const kw = p === 'snowflake' || p === 'databricks' ? (g.e.kind === 'view' ? 'VIEW ' : 'TABLE ') : p === 'db2' || p === 'hive' ? 'TABLE ' : '';
+      out.push(`GRANT ${privs.join(', ')} ON ${kw}${sql.qn(g.e)} TO ${grantee}`);
+    }
+  }
+  return out;
+}

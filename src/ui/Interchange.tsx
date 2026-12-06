@@ -4,25 +4,27 @@ import { detectInterop, importInterop, INTEROP_FORMATS, type InteropFormat, type
 import { uniqueName } from '../core/util';
 import { activeSubmodel, requestFit, selectModel, updateDoc, updateModel, useStore } from '../state/store';
 import { closeDialog, Field, Modal } from './common';
-import { openTextFile, SCHEMA_FILE } from './files';
+import { openSchemaFile } from './files';
 
-/** Imports JSON Schema, OpenAPI, Avro, Protocol Buffers or a dbt manifest as a new model. */
+/** Imports JSON Schema, OpenAPI, Avro, Protocol Buffers, a dbt manifest or a Parquet file's schema as a new model. */
 export function SchemaImportDialog() {
   const doc = useStore((s) => s.doc);
   const [text, setText] = useState('');
+  const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [format, setFormat] = useState<InteropFormat | 'auto'>('auto');
   const [name, setName] = useState('');
   const [fileName, setFileName] = useState('');
   const [error, setError] = useState('');
   const [result, setResult] = useState<InteropResult | null>(null);
-  const guessed = text.trim() ? detectInterop(text, fileName) : null;
+  const guessed: InteropFormat | null = bytes ? 'parquet' : text.trim() ? detectInterop(text, fileName) : null;
   const effective = format === 'auto' ? guessed : format;
   const load = async () => {
     setError('');
     try {
-      const file = await openTextFile(SCHEMA_FILE);
+      const file = await openSchemaFile();
       if (!file) return;
-      setText(file.text);
+      setBytes(file.bytes ?? null);
+      setText(file.text ?? '');
       setFileName(file.name);
       if (!name) setName(file.name.replace(/\.[^.]+$/, ''));
     } catch (err) {
@@ -37,7 +39,7 @@ export function SchemaImportDialog() {
     }
     let res: InteropResult;
     try {
-      res = importInterop(effective, text, name.trim() || undefined);
+      res = importInterop(effective, bytes ?? text, name.trim() || undefined, fileName.replace(/\.[^.]+$/, '') || undefined);
     } catch (err) {
       setError((err as Error).message);
       return;
@@ -68,7 +70,7 @@ export function SchemaImportDialog() {
     <Modal
       title="Import Schema File"
       width={860}
-      footer={<><span className="error" data-testid="schema-error">{error}</span><button onClick={closeDialog}>Cancel</button><button className="primary" disabled={!text.trim()} onClick={run} data-testid="schema-ok">Import</button></>}
+      footer={<><span className="error" data-testid="schema-error">{error}</span><button onClick={closeDialog}>Cancel</button><button className="primary" disabled={!bytes && !text.trim()} onClick={run} data-testid="schema-ok">Import</button></>}
     >
       <div className="row">
         <Field label="Format">
@@ -80,12 +82,19 @@ export function SchemaImportDialog() {
         <Field label="New model name" wide><input value={name} maxLength={255} placeholder="Taken from the file" onChange={(e) => setName(e.target.value)} /></Field>
         <button onClick={() => void load()}>Load file…</button>
       </div>
-      <textarea
-        className="code" rows={18} spellCheck={false} value={text} data-testid="schema-text"
-        placeholder="Paste a JSON Schema, an OpenAPI or Swagger document (JSON), an Avro schema, a .proto file or a dbt manifest.json"
-        onChange={(e) => setText(e.target.value)}
-      />
-      <p className="muted">Nested objects and arrays become child entities linked by relationships. JSON Schema, OpenAPI, Avro and Protobuf give a logical model; a dbt manifest gives a physical model for its adapter, with its tests as keys and its model dependencies as lineage. OpenAPI in YAML must be converted to JSON first.</p>
+      {bytes ? (
+        <div className="binary-file" data-testid="schema-binary">
+          <p>Parquet file <b>{fileName}</b>: its footer ({bytes.length.toLocaleString()} bytes) was read. The data in the file is not loaded.</p>
+          <button onClick={() => { setBytes(null); setFileName(''); }}>Paste text instead</button>
+        </div>
+      ) : (
+        <textarea
+          className="code" rows={18} spellCheck={false} value={text} data-testid="schema-text"
+          placeholder="Paste a JSON Schema or an OpenAPI / Swagger document (JSON or YAML), an Avro schema, a .proto file or a dbt manifest.json - or load a .parquet file"
+          onChange={(e) => setText(e.target.value)}
+        />
+      )}
+      <p className="muted">Nested objects, structures and arrays become child entities linked by relationships; maps become JSON columns. JSON Schema, OpenAPI, Avro, Protobuf and Parquet give a logical model. DBML gives a physical model for its Project database_type; a dbt manifest gives one for its adapter, with its tests as keys and its model dependencies as lineage.</p>
     </Modal>
   );
 }

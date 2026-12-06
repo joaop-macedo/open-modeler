@@ -95,12 +95,12 @@ export function LineageDialog({ id }: { id?: Id }) {
               const color = colors.get(n.modelName)!;
               const isFocus = focus && n.ref.entityId === focus.entityId && n.ref.modelId === focus.modelId;
               return (
-                <g key={n.key} className="lg-node" data-testid="lineage-node" onClick={() => go(n)} role="button" aria-label={`${n.modelName} / ${n.label}`}>
+                <g key={n.key} className="lg-node" data-testid="lineage-node" onClick={() => go(n)} role="button">
                   <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={4} fill={isFocus ? '#d7efec' : '#ffffff'} stroke={color} strokeWidth={isFocus ? 2.5 : 1.3} />
                   <rect x={p.x} y={p.y} width={5} height={NODE_H} fill={color} />
                   <text x={p.x + 12} y={p.y + 17} fontSize={12} fontWeight={600} fill="#1c2533">{n.label.length > 26 ? n.label.slice(0, 25) + '…' : n.label}</text>
-                  <text x={p.x + 12} y={p.y + 33} fontSize={11} fill="#667387">{n.modelName.length > 30 ? n.modelName.slice(0, 29) + '…' : n.modelName}</text>
-                  <title>{`${n.modelName} / ${n.label}`}</title>
+                  <text x={p.x + 12} y={p.y + 33} fontSize={11} fill="#5f6b7e">{n.modelName.length > 30 ? n.modelName.slice(0, 29) + '…' : n.modelName}</text>
+                  <title>{`${n.label} (${n.modelName})`}</title>
                 </g>
               );
             })}

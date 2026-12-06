@@ -43,4 +43,33 @@ check("DOCX: escaped text reads back as written", 'Buys <things> & "stuff"' in t
 check("DOCX: tables", len(d.tables) >= 14, f"{len(d.tables)} tables")
 first = d.tables[0]
 check("DOCX: attribute table content", [c.text for c in first.rows[0].cells][:3] == ["Name", "Data type", "Null"] and first.rows[1].cells[0].text == "Customer ID")
+
+# XML Schema: lxml compiles every schema; the sample document validates; the one with a
+# repeated key is rejected.
+from lxml import etree
+for xsd in sorted((out / "xsd").glob("*.xsd")):
+    schema = etree.XMLSchema(etree.parse(str(xsd)))
+    good = xsd.with_suffix(".xml")
+    bad = xsd.with_name(xsd.stem + ".bad.xml")
+    ok = schema.validate(etree.parse(str(good)))
+    check(f"XSD {xsd.stem}: sample document is valid", ok, "" if ok else str(schema.error_log.last_error))
+    rejected = not schema.validate(etree.parse(str(bad)))
+    reason = str(schema.error_log.last_error) if rejected else "accepted"
+    check(f"XSD {xsd.stem}: repeated key is rejected", rejected and ("Duplicate key" in reason or "duplicate" in reason.lower()), reason[:120])
+
+# OWL: rdflib parses each ontology; classes and properties match the model.
+import rdflib
+from rdflib.namespace import OWL, RDF
+for ttl in sorted((out / "owl").glob("*.ttl")):
+    g = rdflib.Graph()
+    g.parse(str(ttl), format="turtle")
+    want = json.loads(ttl.with_suffix(".json").read_text())
+    got = {
+        "classes": len(set(g.subjects(RDF.type, OWL.Class))),
+        "datatypeProperties": len(set(g.subjects(RDF.type, OWL.DatatypeProperty))),
+        "objectProperties": len(set(g.subjects(RDF.type, OWL.ObjectProperty))),
+        "keys": len(set(g.subjects(OWL.hasKey, None))),
+    }
+    check(f"OWL {ttl.stem}: parses and matches the model", got == want, f"{got} vs {want}")
+
 sys.exit(1 if fail else 0)

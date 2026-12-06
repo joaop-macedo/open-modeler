@@ -17,9 +17,13 @@ export async function pgSchemaDdl(query: Query, schema = 'public'): Promise<stri
        from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = $1 and c.relkind in ('r', 'p') order by c.relname`, [schema]);
   const columns = await query(
-    `select c.relname as tbl, a.attname as name, format_type(a.atttypid, a.atttypmod) as type, a.attnotnull as notnull,
+    // A column typed with a domain is read as the domain's base type: models keep base types on columns.
+    `select c.relname as tbl, a.attname as name,
+            format_type(case when ty.typtype = 'd' then ty.typbasetype else a.atttypid end,
+                        case when ty.typtype = 'd' then ty.typtypmod else a.atttypmod end) as type, a.attnotnull as notnull,
             pg_get_expr(d.adbin, d.adrelid) as def, a.attidentity as identity, col_description(c.oid, a.attnum) as comment
        from pg_attribute a
+       join pg_type ty on ty.oid = a.atttypid
        join pg_class c on c.oid = a.attrelid
        join pg_namespace n on n.oid = c.relnamespace
        left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum

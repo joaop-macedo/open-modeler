@@ -224,6 +224,7 @@ with sync_playwright() as p:
     assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     with page.expect_download() as dl:
         menu(page, "File", "Data Dictionary Report")
+        page.get_by_test_id("report-ok").click()
     dl.value.save_as(str(OUT / "report.html"))
     menu(page, "File", "New")
     expect(page.get_by_text("This diagram is empty.")).to_be_visible()

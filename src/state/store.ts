@@ -31,7 +31,12 @@ export type Dialog =
   | { type: 'note'; id: Id }
   | { type: 'lineage'; id?: Id }
   | { type: 'crud' }
-  | { type: 'schemaImport' };
+  | { type: 'schemaImport' }
+  | { type: 'propertyDefs' }
+  | { type: 'bulk'; tab?: 'attrs' | 'find' | 'csv' }
+  | { type: 'report'; format: 'html' | 'docx' }
+  | { type: 'roles' }
+  | { type: 'group'; id: Id };
 
 export interface Prefs extends DisplayOptions {
   grid: boolean;
@@ -165,6 +170,7 @@ function reconcile(doc: ModelDocument, ui: UIState): UIState {
   let dialog = ui.dialog;
   if (dialog?.type === 'note' && !sub.notes?.some((n) => n.id === (dialog as { id: Id }).id)) dialog = null;
   if (dialog?.type === 'lineage' && dialog.id && !entityIds.has(dialog.id)) dialog = { type: 'lineage' };
+  if (dialog?.type === 'group' && !model.groups?.some((g) => g.id === (dialog as { id: Id }).id)) dialog = null;
   if ((dialog?.type === 'entity' || dialog?.type === 'impact') && !entityIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'relationship' && !relIds.has(dialog.id)) dialog = null;
   if (dialog?.type === 'cluster' && !model.clusters?.some((c) => c.id === (dialog as { id: Id }).id)) dialog = null;

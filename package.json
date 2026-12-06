@@ -1,7 +1,7 @@
 {
   "name": "modeler",
   "private": true,
-  "version": "0.4.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,9 +13,11 @@
   "dependencies": {
     "immer": "^11.2.14",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@dbml/core": "^13.1.0",
     "@electric-sql/pglite": "^0.6.1",
     "@electric-sql/pglite-socket": "^0.3.1",
     "@types/node": "^26.6.11",
@@ -23,6 +25,9 @@
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^6.3.1",
+    "axe-core": "^4.14.1",
+    "bpmn-moddle": "^10.4.0",
+    "fast-check": "^4.11.0",
     "pg": "^8.23.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",

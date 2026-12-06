@@ -1,9 +1,9 @@
 import type {
-  Annotation, Attribute, BusinessProcess, Cardinality, IndexKind, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
+  Annotation, Attribute, BusinessProcess, Cardinality, EntityGroup, IndexKind, PropertyDef, Role, CheckConstraint, DataModel, Domain, Entity, EntityRole, IndexDef, Mapping, ModelDocument,
   NamingStandards, Notation, Platform, Point, RefAction, Relationship, RelType, SchemaObject, SchemaObjectKind,
   Submodel, SubtypeCluster, TagDef, Term,
 } from './types';
-import { CARDINALITIES, ENTITY_ROLES, INDEX_KINDS, NOTATIONS, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
+import { CARDINALITIES, ENTITY_ROLES, INDEX_KINDS, NOTATIONS, PROPERTY_TYPES, PLATFORMS, REF_ACTIONS, SCHEMA_OBJECT_KINDS } from './types';
 import { DEFAULT_NAMING, defaultTags, syncForeignKeys } from './model';
 import { uid } from './util';
 
@@ -92,17 +92,23 @@ function parseEntity(v: unknown): Entity | null {
     const attributeIds = arr(raw.attributeIds, 64).filter((x): x is string => typeof x === 'string' && attrIds.has(x));
     if (!attributeIds.length) continue;
     const includeIds = arr(raw.includeIds, 64).filter((x): x is string => typeof x === 'string' && attrIds.has(x) && !attributeIds.includes(x));
+    const descIds = [...new Set(arr(raw.descIds, 64).filter((x): x is string => typeof x === 'string' && attributeIds.includes(x)))];
     indexes.push({
       id: id(raw.id), name: str(raw.name, 255, 'IX'), unique: bool(raw.unique), attributeIds,
       kind: INDEX_KINDS.some((k) => k.id === raw.kind) ? (raw.kind as IndexKind) : undefined,
       where: optStr(raw.where, 4000),
       includeIds: includeIds.length ? includeIds : undefined,
+      descIds: descIds.length ? descIds : undefined,
     });
   }
   const checks: CheckConstraint[] = [];
   for (const raw of arr(v.checks, 500)) {
     if (isObj(raw) && typeof raw.expression === 'string' && raw.expression.trim()) {
-      checks.push({ id: id(raw.id), name: str(raw.name, 255, 'CK'), expression: raw.expression.slice(0, 8000) });
+      const g = raw.generated;
+      const generated = isObj(g) && (g.kind === 'values' || g.kind === 'rule') && typeof g.attrId === 'string' && attrIds.has(g.attrId) && optId(g.domainId)
+        ? { domainId: optId(g.domainId)!, attrId: g.attrId, kind: g.kind as 'values' | 'rule' }
+        : undefined;
+      checks.push({ id: id(raw.id), name: str(raw.name, 255, 'CK'), expression: raw.expression.slice(0, 8000), ...(generated ? { generated } : {}) });
     }
   }
   return {
@@ -181,6 +187,7 @@ function parseModel(v: unknown): DataModel | null {
       definition: optStr(raw.definition, 100000),
       sourceId: optId(raw.sourceId),
       clusterId: optId(raw.clusterId),
+      embedded: raw.embedded === true && type !== 'many-to-many' && parent.id !== child.id ? true : undefined,
     });
   }
   const clusters: SubtypeCluster[] = [];
@@ -192,6 +199,29 @@ function parseModel(v: unknown): DataModel | null {
       complete: bool(raw.complete),
       exclusive: raw.exclusive !== false,
       discriminatorAttrId: optId(raw.discriminatorAttrId),
+    });
+  }
+  const roles: Role[] = [];
+  for (const raw of arr(v.roles, 2000)) {
+    if (!isObj(raw) || typeof raw.name !== 'string' || !raw.name.trim()) continue;
+    const privileges: Role['privileges'] = [];
+    for (const p of arr(raw.privileges, 50000)) {
+      if (!isObj(p)) continue;
+      const entityId = str(p.entityId, 64);
+      const ops = [...'SIUD'].filter((l) => typeof p.ops === 'string' && p.ops.toUpperCase().includes(l)).join('');
+      if (ops && byId.has(entityId) && !privileges.some((x) => x.entityId === entityId)) privileges.push({ entityId, ops });
+    }
+    roles.push({ id: id(raw.id), name: raw.name.trim().slice(0, 128), description: optStr(raw.description, 2000), privileges });
+  }
+  const groups: EntityGroup[] = [];
+  for (const raw of arr(v.groups, 2000)) {
+    if (!isObj(raw)) continue;
+    groups.push({
+      id: id(raw.id),
+      name: str(raw.name, 255, 'Group') || 'Group',
+      entityIds: [...new Set(arr(raw.entityIds, 50000).filter((x): x is string => typeof x === 'string' && byId.has(x)))],
+      color: typeof raw.color === 'string' && COLOR.test(raw.color) ? raw.color : undefined,
+      description: optStr(raw.description, 8000),
     });
   }
   const objects: SchemaObject[] = [];
@@ -262,6 +292,8 @@ function parseModel(v: unknown): DataModel | null {
     baselineAt: optStr(v.baselineAt, 40),
     clusters: clusters.length ? clusters : undefined,
     objects: objects.length && kind === 'physical' ? objects : undefined,
+    roles: roles.length && kind === 'physical' ? roles : undefined,
+    groups: groups.length ? groups : undefined,
   };
   syncForeignKeys(model);
   return model;
@@ -329,6 +361,8 @@ export function parseDocument(text: string): ModelDocument {
       defaultValue: optStr(d.defaultValue, 4000),
       definition: optStr(d.definition, 100000),
       values: valueList(d.values),
+      rule: optStr(d.rule, 4000),
+      dbType: bool(d.dbType) || undefined,
     });
   }
   // Governance metadata. Files written by version 0.1 have none of it: defaults apply.
@@ -421,6 +455,22 @@ export function parseDocument(text: string): ModelDocument {
     }
     processes.push({ id: id(p.id), name: p.name.slice(0, 255), description: optStr(p.description, 8000), usage });
   }
+  const propertyDefs: PropertyDef[] = [];
+  for (const p of arr(raw.propertyDefs, 500)) {
+    if (!isObj(p) || typeof p.name !== 'string' || !p.name.trim()) continue;
+    const name = p.name.trim().slice(0, 64);
+    if (FORBIDDEN_KEYS.has(name) || propertyDefs.some((x) => x.name.toLowerCase() === name.toLowerCase())) continue;
+    const type = oneOf(p.type, PROPERTY_TYPES, 'text');
+    propertyDefs.push({
+      id: id(p.id),
+      name,
+      type,
+      options: type === 'list' ? valueList(p.options) : undefined,
+      appliesTo: oneOf(p.appliesTo, ['entity', 'attribute', 'both'] as const, 'both'),
+      required: bool(p.required) || undefined,
+      description: optStr(p.description, 2000),
+    });
+  }
   return {
     format: 'modeler-dm',
     version: 1,
@@ -433,5 +483,6 @@ export function parseDocument(text: string): ModelDocument {
     mappings,
     rules,
     processes: processes.length ? processes : undefined,
+    propertyDefs: propertyDefs.length ? propertyDefs : undefined,
   };
 }

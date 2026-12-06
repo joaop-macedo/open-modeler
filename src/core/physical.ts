@@ -5,7 +5,7 @@ import { createModel, fkAttrIds, mainSubmodel, submodelEntities, syncForeignKeys
 import { applyNaming, logicalName } from './naming';
 import { applyDomainChecks } from './patterns';
 import { applySubtypeStrategy, type SubtypeStrategy } from './subtypes';
-import { clone, uid, uniqueName } from './util';
+import { clone, uid, NameSet, uniqueName } from './util';
 
 /**
  * Derives a new model from an existing one:
@@ -45,14 +45,14 @@ export function deriveModel(
   const tableName = (n: string) => (toPhysicalNames && ns.tablePrefix ? ns.tablePrefix + rename(n) : rename(n));
   const eMap = new Map<Id, Id>();
   const aMap = new Map<Id, Id>();
-  const tableNames: string[] = [];
+  const tableNames = new NameSet();
 
   for (const e of src.entities) {
     const colNames: string[] = [];
     const ne: Entity = {
       id: uid(),
       kind: e.kind,
-      name: uniqueName(tableName(e.name), tableNames, '_'),
+      name: tableNames.take(tableName(e.name), '_'),
       schema: e.schema,
       storage: kind === 'physical' ? e.storage : undefined,
       definition: e.definition,
@@ -67,7 +67,8 @@ export function deriveModel(
       scd: e.scd,
       retention: e.retention,
       props: e.props ? { ...e.props } : undefined,
-      checks: e.checks?.map((c) => ({ ...c, id: uid() })),
+      // Checks generated from domains are regenerated for the target below.
+      checks: e.checks?.some((c) => !c.generated) ? e.checks.filter((c) => !c.generated).map((c) => ({ ...c, id: uid() })) : undefined,
       sourceId: e.id,
       attributes: e.attributes.map((a) => {
         const t = convertType(a, src.platform, targetPlatform);
@@ -100,8 +101,8 @@ export function deriveModel(
       ...(ix.kind ? { kind: ix.kind } : {}),
       ...(ix.where ? { where: ix.where } : {}),
       ...(ix.includeIds?.length ? { includeIds: ix.includeIds.map((x) => aMap.get(x)!).filter(Boolean) } : {}),
+      ...(ix.descIds?.length ? { descIds: ix.descIds.map((x) => aMap.get(x)!).filter(Boolean) } : {}),
     }));
-    tableNames.push(ne.name);
     eMap.set(e.id, ne.id);
     target.entities.push(ne);
   }
@@ -123,10 +124,9 @@ export function deriveModel(
   });
 
   const assocs: { id: Id; parentId: Id; childId: Id }[] = [];
-  const relNames: string[] = [];
+  const relNames = new NameSet();
   const pushRel = (r: Relationship) => {
-    r.name = uniqueName(r.name, relNames, '_');
-    relNames.push(r.name);
+    r.name = relNames.take(r.name, '_');
     target.relationships.push(r);
   };
   for (const r of src.relationships) {
@@ -139,12 +139,11 @@ export function deriveModel(
       const assoc: Entity = {
         id: uid(),
         kind: 'table',
-        name: uniqueName(tableName(`${parent.name} ${child.name}`), tableNames, '_'),
+        name: tableNames.take(tableName(`${parent.name} ${child.name}`), '_'),
         attributes: [],
         indexes: [],
         definition: `Associative table resolving the many-to-many relationship "${r.name}".`,
       };
-      tableNames.push(assoc.name);
       target.entities.push(assoc);
       assocs.push({ id: assoc.id, parentId, childId });
       src.submodels.forEach((s, i) => {

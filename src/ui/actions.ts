@@ -7,19 +7,25 @@ import {
   createBaseline, createDocument, deleteEntities, deleteRelationship, duplicateEntities, fkAttrIds, mainSubmodel,
   submodelEntities,
 } from '../core/model';
-import { generateReport } from '../core/report';
+import { generateReport, reportModels, reportWants, type ReportOptions } from '../core/report';
 import { generateDocx } from '../core/docx';
 import { avroSchema, mongoValidators } from '../core/interop';
+import { dbmlExport } from '../core/dbml';
+import { owlTurtle, xmlSchema } from '../core/semantic';
 import { addAuditColumns, applyScd } from '../core/patterns';
 import { crudCsv, pruneProcesses } from '../core/process';
+import type { Point } from '../core/types';
+import { copyEntities, pasteEntities, type ClipboardData } from '../core/model';
+import { zoomToRects } from './Canvas';
+import { buildScene } from './Diagram';
 import { createSampleDocument } from '../core/sample';
 import {
   activeModel, activeSubmodel, getState, loadDocument, markSaved, requestFit, setUI, toast, updateDoc, updateModel,
 } from '../state/store';
 import { diagramSvg } from './Diagram';
 import {
-  AVRO_FILE, CSV_FILE, DOCX_FILE, forgetModelHandle, HTML_FILE, JS_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE, saveFile,
-  SVG_FILE, svgToPng, YAML_FILE,
+  AVRO_FILE, CSV_FILE, DBML_FILE, DOCX_FILE, forgetModelHandle, HTML_FILE, JPEG_FILE, JS_FILE, JSON_FILE, MODEL_FILE, openTextFile, PNG_FILE,
+  saveFile, SVG_FILE, svgToImage, svgToPng, TTL_FILE, XSD_FILE, YAML_FILE,
 } from './files';
 
 const baseName = (): string => (getState().ui.fileName || getState().doc.name || 'model').replace(/\.(dmj|json)$/i, '');
@@ -90,13 +96,15 @@ export async function exportPng(): Promise<void> {
   }
 }
 
-export async function exportReport(): Promise<void> {
+export async function exportReport(options: ReportOptions = {}): Promise<void> {
   const s = getState();
   const diagrams: Record<string, string> = {};
-  for (const m of s.doc.models) {
-    if (!m.baselineOf && m.entities.length && m.entities.length <= 400) diagrams[m.id] = diagramSvg(m, mainSubmodel(m), s.ui.prefs, tagColors()).svg;
+  if (reportWants(options, 'diagrams')) {
+    for (const m of reportModels(s.doc, options)) {
+      if (!m.baselineOf && m.entities.length && m.entities.length <= 400) diagrams[m.id] = diagramSvg(m, mainSubmodel(m), s.ui.prefs, tagColors()).svg;
+    }
   }
-  await saveFile(`${safeName(s.doc.name)} - data dictionary.html`, generateReport(s.doc, diagrams), HTML_FILE);
+  await saveFile(`${safeName(options.title || s.doc.name)} - data dictionary.html`, generateReport(s.doc, diagrams, options), HTML_FILE);
 }
 
 /** Delete key. In a submodel it removes entities from that submodel only unless `fromModel`. */
@@ -182,20 +190,143 @@ export function resetRouting(): void {
   });
 }
 
-export function alignSelection(mode: 'left' | 'top'): void {
+export type AlignMode = 'left' | 'right' | 'center' | 'top' | 'bottom' | 'middle';
+
+/** Lines the selected boxes up on an edge or a centre line of the selection. */
+export function alignSelection(mode: AlignMode): void {
   const s = getState();
   const ids = s.ui.selEntities;
   if (ids.length < 2) return;
+  const rects = buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs).rects;
+  const boxes = ids.map((id) => ({ id, r: rects.get(id) })).filter((b): b is { id: string; r: NonNullable<typeof b.r> } => !!b.r);
+  if (boxes.length < 2) return;
+  const left = Math.min(...boxes.map((b) => b.r.x));
+  const right = Math.max(...boxes.map((b) => b.r.x + b.r.w));
+  const top = Math.min(...boxes.map((b) => b.r.y));
+  const bottom = Math.max(...boxes.map((b) => b.r.y + b.r.h));
   updateModel((m) => {
     const sub = m.submodels.find((x) => x.id === s.ui.submodelId);
     if (!sub) return;
-    const pts = ids.map((id) => sub.positions[id]).filter(Boolean);
-    const v = Math.min(...pts.map((p) => (mode === 'left' ? p.x : p.y)));
-    for (const id of ids) {
-      const p = sub.positions[id];
-      if (p) sub.positions[id] = mode === 'left' ? { x: v, y: p.y } : { x: p.x, y: v };
+    for (const { id, r } of boxes) {
+      const p = sub.positions[id] ?? { x: r.x, y: r.y };
+      const x =
+        mode === 'left' ? left : mode === 'right' ? right - r.w : mode === 'center' ? Math.round((left + right) / 2 - r.w / 2) : p.x;
+      const y =
+        mode === 'top' ? top : mode === 'bottom' ? bottom - r.h : mode === 'middle' ? Math.round((top + bottom) / 2 - r.h / 2) : p.y;
+      sub.positions[id] = { x, y };
     }
   });
+}
+
+/** Spaces three or more selected boxes evenly between the outermost two. */
+export function distributeSelection(axis: 'h' | 'v'): void {
+  const s = getState();
+  const rects = buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs).rects;
+  const boxes = s.ui.selEntities.map((id) => ({ id, r: rects.get(id) })).filter((b): b is { id: string; r: NonNullable<typeof b.r> } => !!b.r);
+  if (boxes.length < 3) return;
+  const pos = (b: (typeof boxes)[number]) => (axis === 'h' ? b.r.x : b.r.y);
+  const size = (b: (typeof boxes)[number]) => (axis === 'h' ? b.r.w : b.r.h);
+  boxes.sort((a, b) => pos(a) - pos(b));
+  const start = pos(boxes[0]);
+  const end = pos(boxes[boxes.length - 1]) + size(boxes[boxes.length - 1]);
+  const gap = (end - start - boxes.reduce((sum, b) => sum + size(b), 0)) / (boxes.length - 1);
+  updateModel((m) => {
+    const sub = m.submodels.find((x) => x.id === s.ui.submodelId);
+    if (!sub) return;
+    let at = start;
+    for (const b of boxes) {
+      const p = sub.positions[b.id] ?? { x: b.r.x, y: b.r.y };
+      sub.positions[b.id] = axis === 'h' ? { x: Math.round(at), y: p.y } : { x: p.x, y: Math.round(at) };
+      at += size(b) + gap;
+    }
+  });
+}
+
+export function zoomToSelection(): void {
+  const s = getState();
+  const scene = buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs);
+  const rects = s.ui.selEntities.map((id) => scene.rects.get(id)).filter((r): r is NonNullable<typeof r> => !!r);
+  if (rects.length) zoomToRects(rects);
+}
+
+// Copy and paste: an in-memory clipboard, so entities move between the models of the document.
+let clipboard: { data: ClipboardData; modelId: string; pastes: number } | null = null;
+
+export function copySelection(): boolean {
+  const s = getState();
+  const data = copyEntities(activeModel(s), activeSubmodel(s), s.ui.selEntities);
+  if (!data) return false;
+  clipboard = { data, modelId: s.ui.modelId, pastes: 0 };
+  toast(`${data.entities.length} copied. Ctrl+V pastes into this or another model.`);
+  return true;
+}
+
+export function cutSelection(): void {
+  if (copySelection()) deleteSelection(true);
+}
+
+export function pasteClipboard(): void {
+  if (!clipboard) {
+    toast('Nothing to paste: select entities and press Ctrl+C first.');
+    return;
+  }
+  const s = getState();
+  const pts = Object.values(clipboard.data.positions);
+  let at: Point;
+  if (clipboard.modelId === s.ui.modelId) {
+    clipboard.pastes++;
+    at = { x: Math.min(...pts.map((p) => p.x)) + 30 * clipboard.pastes, y: Math.min(...pts.map((p) => p.y)) + 30 * clipboard.pastes };
+  } else {
+    const v = s.ui.view;
+    at = { x: Math.round(-v.x / v.zoom + 40), y: Math.round(-v.y / v.zoom + 40) };
+  }
+  const data = clipboard.data;
+  let res: { ids: string[]; notes: string[] } = { ids: [], notes: [] };
+  updateModel((m) => {
+    res = pasteEntities(m, s.ui.submodelId, data, at);
+  });
+  setUI({ selEntities: res.ids, selRels: [] });
+  toast(`${res.ids.length} pasted.${res.notes.length ? ' ' + res.notes.join(' ') : ''}`);
+}
+
+export async function exportJpeg(): Promise<void> {
+  const s = getState();
+  try {
+    const { svg, width, height } = diagramSvg(activeModel(s), activeSubmodel(s), s.ui.prefs, tagColors());
+    const blob = await svgToImage(svg, width, height, 'image/jpeg');
+    await saveFile(`${safeName(activeModel(s).name)}.jpg`, blob, JPEG_FILE);
+  } catch (err) {
+    toast(`JPEG export failed: ${(err as Error).message}`);
+  }
+}
+
+/** Prints the current diagram alone, scaled to the page (the browser's print dialog can save a PDF). */
+export function printDiagram(): void {
+  const s = getState();
+  const model = activeModel(s);
+  const sub = activeSubmodel(s);
+  const { svg } = diagramSvg(model, sub, s.ui.prefs, tagColors());
+  let root = document.getElementById('print-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'print-root';
+    document.body.appendChild(root);
+  }
+  root.textContent = '';
+  const title = document.createElement('div');
+  title.className = 'print-title';
+  title.textContent = `${s.doc.name} · ${model.name} · ${sub.name}`;
+  root.appendChild(title);
+  // The markup comes from renderToStaticMarkup over the model: every model text in it is escaped.
+  root.insertAdjacentHTML('beforeend', svg);
+  document.body.classList.add('printing-diagram');
+  const done = () => {
+    document.body.classList.remove('printing-diagram');
+    document.getElementById('print-root')?.remove();
+    window.removeEventListener('afterprint', done);
+  };
+  window.addEventListener('afterprint', done);
+  window.print();
 }
 
 export function deleteModel(modelId: Id): void {
@@ -265,17 +396,33 @@ export function inferModelRelationships(): void {
   toast(n ? `${n} relationship(s) inferred from column names. Review them; Ctrl+Z undoes all.` : 'No relationships could be inferred.');
 }
 
-export async function exportDocx(): Promise<void> {
+export async function exportDocx(options: ReportOptions = {}): Promise<void> {
   const s = getState();
   const now = new Date();
   const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const bytes = generateDocx(s.doc, date);
-  await saveFile(`${safeName(s.doc.name)} - data dictionary.docx`, new Blob([bytes], { type: DOCX_FILE.mime }), DOCX_FILE);
+  const bytes = generateDocx(s.doc, date, options);
+  await saveFile(`${safeName(options.title || s.doc.name)} - data dictionary.docx`, new Blob([bytes], { type: DOCX_FILE.mime }), DOCX_FILE);
 }
 
 export async function exportAvro(): Promise<void> {
   const model = activeModel();
   await saveFile(`${safeName(model.name)}.avsc`, avroSchema(model), AVRO_FILE);
+}
+
+export async function exportDbml(): Promise<void> {
+  const model = activeModel();
+  await saveFile(`${safeName(model.name)}.dbml`, dbmlExport(model), DBML_FILE);
+}
+
+export async function exportXsd(): Promise<void> {
+  const s = getState();
+  const model = activeModel(s);
+  await saveFile(`${safeName(model.name)}.xsd`, xmlSchema(model, s.doc.domains), XSD_FILE);
+}
+
+export async function exportOwl(): Promise<void> {
+  const model = activeModel();
+  await saveFile(`${safeName(model.name)}.ttl`, owlTurtle(model), TTL_FILE);
 }
 
 export async function exportMongo(): Promise<void> {

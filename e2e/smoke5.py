@@ -250,7 +250,7 @@ with sync_playwright() as p:
     expect(graph.get_by_test_id("lineage-node")).to_have_count(12)
     expect(graph.get_by_test_id("lineage-edge-generated")).to_have_count(6)
     expect(graph.get_by_test_id("lineage-edge-mapping")).to_have_count(1)
-    page.locator('[data-testid="lineage-node"][aria-label="Logical / Product"]').click()
+    page.locator('[data-testid="lineage-node"]').filter(has=page.locator("title", has_text="Product (Logical)")).click()
     closed(page)
     expect(page.get_by_test_id("model-select")).to_have_value(re.compile(".+"))
     assert page.get_by_test_id("model-select").locator("option:checked").inner_text() == "Logical"
@@ -297,7 +297,7 @@ with sync_playwright() as p:
     print("8 CRUD matrix: cells toggle, findings, CSV export, kept after OK")
 
     # --- 9 Word, Avro and MongoDB exports
-    docx_path = download(page, lambda: menu(page, "File", "Data Dictionary (Word)"), "ui5.docx")
+    docx_path = download(page, lambda: (menu(page, "File", "Data Dictionary (Word)"), page.get_by_test_id("report-ok").click()), "ui5.docx")
     d = docx.Document(str(docx_path))
     body = "\n".join(par.text for par in d.paragraphs)
     assert "Physical - PostgreSQL" in body and "Retention: 7 years after the last order" in body and "Source system: CRM" in body, body[:500]
@@ -313,7 +313,7 @@ with sync_playwright() as p:
     print(f"9 Word ({len(d.tables)} tables, opened by python-docx), Avro ({len(records)} records, parsed by fastavro), MongoDB exports")
 
     # --- 10 printable report: Chrome prints it to PDF, one model per page run
-    html_path = download(page, lambda: menu(page, "File", "Data Dictionary Report (HTML)"), "ui5-report.html")
+    html_path = download(page, lambda: (menu(page, "File", "Data Dictionary Report (HTML)"), page.get_by_test_id("report-ok").click()), "ui5-report.html")
     rp = ctx.new_page()
     rp.goto(html_path.as_uri())
     pdf_path = OUT / "ui5-report.pdf"

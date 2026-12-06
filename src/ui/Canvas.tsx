@@ -7,7 +7,7 @@ import {
   activeModel, activeSubmodel, getState, onFitRequest, setUI, toast, updateModel, useStore, viewport, zoomAt,
 } from '../state/store';
 import { uid } from '../core/util';
-import { buildScene, DiagramContent, type LiveEdit, type Scene } from './Diagram';
+import { buildScene, DiagramContent, offsetScene, type LiveEdit, type Scene } from './Diagram';
 
 const GRID = 10;
 const snapTo = (v: number, on: boolean) => (on ? Math.round(v / GRID) * GRID : Math.round(v));
@@ -30,13 +30,18 @@ const REL_TOOL: Record<string, { type: RelType; optional: boolean }> = {
 export function fitToWindow(scene?: Scene): void {
   const s = getState();
   const sc = scene ?? buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs);
-  const b = boundsOf([...sc.rects.values(), ...sc.notes]);
+  zoomToRects([...sc.rects.values(), ...sc.notes, ...sc.groups.map((g) => g.rect)], 1);
+}
+
+/** Zooms and pans so the given world rectangles fill the window (zoom capped at `maxZoom`). */
+export function zoomToRects(rects: Rect[], maxZoom = 1.5): void {
+  const b = boundsOf(rects);
   if (!b) {
     setUI({ view: { x: 0, y: 0, zoom: 1 } });
     return;
   }
   const pad = 40;
-  const zoom = Math.min(1, Math.max(0.08, Math.min((viewport.w - 2 * pad) / b.w, (viewport.h - 2 * pad) / b.h)));
+  const zoom = Math.min(maxZoom, Math.max(0.08, Math.min((viewport.w - 2 * pad) / Math.max(b.w, 1), (viewport.h - 2 * pad) / Math.max(b.h, 1))));
   setUI({
     view: { zoom, x: (viewport.w - b.w * zoom) / 2 - b.x * zoom, y: (viewport.h - b.h * zoom) / 2 - b.y * zoom },
   });
@@ -54,6 +59,20 @@ export function Canvas() {
   const gesture = useRef<Gesture | null>(null);
   const lastDown = useRef({ id: '', t: 0, x: 0, y: 0 });
   const spaceDown = useRef(false);
+  // Two presses make a double click only when nothing happened in between: a key, a menu or a
+  // press anywhere else breaks the pair (an undo can put a box back right under the pointer).
+  useEffect(() => {
+    const reset = (ev: Event) => {
+      if (ev.type === 'pointerdown' && svgRef.current?.contains(ev.target as Node)) return;
+      lastDown.current.t = 0;
+    };
+    window.addEventListener('keydown', reset, true);
+    window.addEventListener('pointerdown', reset, true);
+    return () => {
+      window.removeEventListener('keydown', reset, true);
+      window.removeEventListener('pointerdown', reset, true);
+    };
+  }, []);
   // Live gesture values are kept in refs as well: pointerup can arrive before React has
   // re-rendered the last pointermove, so handlers must not read them from render state.
   const [drag, setDragState] = useState<{ dx: number; dy: number } | null>(null);
@@ -91,9 +110,10 @@ export function Canvas() {
     () => ({ level: prefs.level, showTypes: prefs.showTypes, showNulls: prefs.showNulls }),
     [prefs.level, prefs.showTypes, prefs.showNulls],
   );
+  const restScene = useMemo(() => buildScene(model, sub, display, undefined, live ?? undefined), [model, sub, display, live]);
   const scene = useMemo(
-    () => buildScene(model, sub, display, drag ? { ids: selEntities, dx: drag.dx, dy: drag.dy } : undefined, live ?? undefined),
-    [model, sub, display, drag, selEntities, live],
+    () => (drag ? offsetScene(restScene, model, sub, { ids: selEntities, dx: drag.dx, dy: drag.dy }) : restScene),
+    [restScene, model, sub, drag, selEntities],
   );
 
   // Track canvas size; zoom-to-fit on request (model switch, import, auto layout).
@@ -166,6 +186,7 @@ export function Canvas() {
     const rid = target.closest('[data-rid]')?.getAttribute('data-rid') ?? null;
     const cid = target.closest('[data-cid]')?.getAttribute('data-cid') ?? null;
     const nid = target.closest('[data-nid]')?.getAttribute('data-nid') ?? null;
+    const gid = target.closest('[data-gid]')?.getAttribute('data-gid') ?? null;
     const resizing = !!target.closest('[data-nresize]');
     const pt = toWorld(ev);
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -180,7 +201,7 @@ export function Canvas() {
 
     // Double click (detected here because pointer capture retargets click events).
     const now = Date.now();
-    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : cid ? `c:${cid}` : nid ? `n:${nid}` : '';
+    const hit = eid ? `e:${eid}` : rid ? `r:${rid}` : cid ? `c:${cid}` : nid ? `n:${nid}` : gid ? `g:${gid}` : '';
     const toolClick = s.ui.tool !== 'select';
     const dbl =
       !toolClick && hit !== '' && lastDown.current.id === hit && now - lastDown.current.t < 400 &&
@@ -216,6 +237,17 @@ export function Canvas() {
       return;
     }
     if (s.ui.selNote) setUI({ selNote: null });
+    if (gid && s.ui.tool === 'select') {
+      // The title tab of a business data object: select its members, then drag them together.
+      if (dbl) {
+        setUI({ dialog: { type: 'group', id: gid } });
+        return;
+      }
+      const members = buildScene(activeModel(s), activeSubmodel(s), s.ui.prefs).groups.find((g) => g.group.id === gid)?.members ?? [];
+      setUI({ selEntities: members, selRels: [] });
+      gesture.current = { type: 'move', start: pt, moved: false };
+      return;
+    }
     if (s.ui.tool === 'subtype') {
       if (!eid) {
         setUI({ relFrom: null });
@@ -463,12 +495,27 @@ function Overview({ scene, size }: { scene: Scene; size: { w: number; h: number 
   const view = useStore((s) => s.ui.view);
   const W = 190;
   const H = 130;
+  // The map is fitted to the content only, so panning moves just the viewport frame: the boxes
+  // layer is drawn once per content change, not once per frame.
+  const fit = useMemo(() => {
+    const b = boundsOf([...scene.rects.values(), ...scene.notes, ...scene.groups.map((g) => g.rect)]) ?? { x: 0, y: 0, w: 1, h: 1 };
+    const pad = Math.max(b.w, b.h) * 0.04 + 20;
+    const m = { x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad };
+    const k = Math.min(W / m.w, H / m.h);
+    return { k, ox: (W - m.w * k) / 2 - m.x * k, oy: (H - m.h * k) / 2 - m.y * k };
+  }, [scene]);
+  const boxes = useMemo(() => {
+    let d = '';
+    for (const r of scene.rects.values()) d += `M${Math.round(r.x)} ${Math.round(r.y)}h${Math.round(r.w)}v${Math.round(r.h)}h${-Math.round(r.w)}z`;
+    return (
+      <svg className="ov-layer" width={W} height={H} aria-hidden="true">
+        <path transform={`translate(${fit.ox},${fit.oy}) scale(${fit.k})`} d={d} fill="#94a3b8" />
+      </svg>
+    );
+  }, [scene.rects, fit]);
+  const { k, ox, oy } = fit;
   const vp: Rect = { x: -view.x / view.zoom, y: -view.y / view.zoom, w: size.w / view.zoom, h: size.h / view.zoom };
-  const b = boundsOf([...scene.rects.values(), ...scene.notes, vp])!;
-  const k = Math.min(W / b.w, H / b.h);
-  const ox = (W - b.w * k) / 2 - b.x * k;
-  const oy = (H - b.h * k) / 2 - b.y * k;
-  const jump = (ev: React.PointerEvent<SVGSVGElement>) => {
+  const jump = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.type === 'pointermove' && ev.buttons !== 1) return;
     ev.stopPropagation();
     const r = ev.currentTarget.getBoundingClientRect();
@@ -478,13 +525,11 @@ function Overview({ scene, size }: { scene: Scene; size: { w: number; h: number 
     setUI({ view: { zoom: v.zoom, x: viewport.w / 2 - wx * v.zoom, y: viewport.h / 2 - wy * v.zoom } });
   };
   return (
-    <svg className="overview" width={W} height={H} onPointerDown={jump} onPointerMove={jump} data-testid="overview">
-      <g transform={`translate(${ox},${oy}) scale(${k})`}>
-        {[...scene.rects.entries()].map(([id, r]) => (
-          <rect key={id} x={r.x} y={r.y} width={r.w} height={r.h} fill="#94a3b8" />
-        ))}
-        <rect x={vp.x} y={vp.y} width={vp.w} height={vp.h} fill="rgba(37,99,235,0.1)" stroke="#2563eb" strokeWidth={1.5 / k} />
-      </g>
-    </svg>
+    <div className="overview" style={{ width: W, height: H }} onPointerDown={jump} onPointerMove={jump} data-testid="overview" role="presentation">
+      {boxes}
+      <svg className="ov-layer ov-view" width={W} height={H} aria-hidden="true">
+        <rect x={vp.x * k + ox} y={vp.y * k + oy} width={vp.w * k} height={vp.h * k} fill="rgba(37,99,235,0.1)" stroke="#2563eb" strokeWidth={1.5} />
+      </svg>
+    </div>
   );
 }

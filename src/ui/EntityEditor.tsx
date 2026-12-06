@@ -3,8 +3,8 @@ import { produce } from 'immer';
 import type { Attribute, Entity, EntityRole, Id, IndexKind, Relationship } from '../core/types';
 import { ENTITY_ROLES, INDEX_KINDS } from '../core/types';
 import { convertType, parseType, typeNames } from '../core/datatypes';
-import { INDEX_FEATURES, tableDDL } from '../core/ddl';
-import { addAuditColumns, applyScd } from '../core/patterns';
+import { INDEX_DESC, INDEX_FEATURES, tableDDL } from '../core/ddl';
+import { addAuditColumns, applyDomainChecks, applyScd } from '../core/patterns';
 import { newAttribute, replaceEntity } from '../core/model';
 import { uid, uniqueName } from '../core/util';
 import { activeModel, updateModel, useStore } from '../state/store';
@@ -20,6 +20,7 @@ export function EntityEditor({ id }: { id: Id }) {
   const tagDefs = useStore((s) => s.doc.tags);
   const glossary = useStore((s) => s.doc.glossary);
   const naming = useStore((s) => s.doc.naming);
+  const propertyDefs = useStore((s) => s.doc.propertyDefs);
   const original = model.entities.find((e) => e.id === id);
   const [draft, setDraft] = useState<Entity | undefined>(original);
   const [tab, setTab] = useState<Tab>(original?.kind === 'view' ? 'general' : 'attrs');
@@ -93,11 +94,15 @@ export function EntityEditor({ id }: { id: Id }) {
       attributes: draft.attributes.map((a) => ({ ...a, name: a.name.trim(), dataType: a.dataType.trim().toUpperCase(), masking: a.masking?.trim() || undefined })),
       indexes: draft.indexes.map((ix) => ({
         ...ix,
+        descIds: ix.descIds?.filter((x) => ix.attributeIds.includes(x)).length ? ix.descIds.filter((x) => ix.attributeIds.includes(x)) : undefined,
         where: ix.where?.trim() || undefined,
         includeIds: ix.includeIds?.filter((x) => !ix.attributeIds.includes(x)).length ? ix.includeIds.filter((x) => !ix.attributeIds.includes(x)) : undefined,
       })),
     };
-    updateModel((m) => replaceEntity(m, clean));
+    updateModel((m, d) => {
+      replaceEntity(m, clean);
+      applyDomainChecks(m, d.domains);
+    });
     closeDialog();
   };
 
@@ -158,15 +163,16 @@ export function EntityEditor({ id }: { id: Id }) {
                 </tr>
               </thead>
               <tbody>
-                {draft.attributes.map((a) => {
+                {draft.attributes.map((a, i) => {
                   const rel = fkOf.get(a.id);
                   const locked = !!rel;
                   const bound = !!a.domainId;
+                  const who = a.name || `row ${i + 1}`;
                   return (
                     <tr key={a.id} className={a.id === sel ? 'sel' : ''} onFocus={() => setSel(a.id)} onClick={() => setSel(a.id)}>
                       <td className="c">
                         <input
-                          type="checkbox" checked={a.isPK} disabled={rel?.type === 'identifying'}
+                          type="checkbox" checked={a.isPK} disabled={rel?.type === 'identifying'} aria-label={`Primary key: ${who}`}
                           onChange={(e) => editAttr(a.id, (x) => {
                             x.isPK = e.target.checked;
                             if (x.isPK) x.nullable = false;
@@ -175,13 +181,13 @@ export function EntityEditor({ id }: { id: Id }) {
                       </td>
                       <td>
                         <div className="name-cell">
-                          <input value={a.name} maxLength={255} onChange={(e) => editAttr(a.id, (x) => void (x.name = e.target.value))} />
+                          <input value={a.name} maxLength={255} aria-label={`Name, row ${i + 1}`} onChange={(e) => editAttr(a.id, (x) => void (x.name = e.target.value))} />
                           {rel && <span className="tag" title={`Foreign key of relationship ${rel.name}`}>FK</span>}
                         </div>
                       </td>
                       <td>
                         <input
-                          list="type-names" value={a.dataType} disabled={locked || bound} maxLength={128}
+                          list="type-names" value={a.dataType} disabled={locked || bound} maxLength={128} aria-label={`Data type: ${who}`}
                           onChange={(e) => editAttr(a.id, (x) => void (x.dataType = e.target.value))}
                           onBlur={(e) => {
                             if (!e.target.value.includes('(')) return;
@@ -194,20 +200,20 @@ export function EntityEditor({ id }: { id: Id }) {
                           }}
                         />
                       </td>
-                      <td><NumInput className="num" value={a.length} disabled={locked || bound} min={-1} title="-1 = MAX" onChange={(v) => editAttr(a.id, (x) => void (x.length = v))} /></td>
-                      <td><NumInput className="num" value={a.scale} disabled={locked || bound} onChange={(v) => editAttr(a.id, (x) => void (x.scale = v))} /></td>
+                      <td><NumInput className="num" value={a.length} disabled={locked || bound} min={-1} title="-1 = MAX" label={`Length or precision: ${who}`} onChange={(v) => editAttr(a.id, (x) => void (x.length = v))} /></td>
+                      <td><NumInput className="num" value={a.scale} disabled={locked || bound} label={`Scale: ${who}`} onChange={(v) => editAttr(a.id, (x) => void (x.scale = v))} /></td>
                       <td className="c">
-                        <input type="checkbox" checked={a.nullable} disabled={locked || a.isPK} onChange={(e) => editAttr(a.id, (x) => void (x.nullable = e.target.checked))} />
+                        <input type="checkbox" checked={a.nullable} disabled={locked || a.isPK} aria-label={`Allows NULL: ${who}`} onChange={(e) => editAttr(a.id, (x) => void (x.nullable = e.target.checked))} />
                       </td>
                       {physical && (
                         <td className="c">
-                          <input type="checkbox" checked={!!a.identity} disabled={locked} onChange={(e) => editAttr(a.id, (x) => void (x.identity = e.target.checked || undefined))} />
+                          <input type="checkbox" checked={!!a.identity} disabled={locked} aria-label={`Identity: ${who}`} onChange={(e) => editAttr(a.id, (x) => void (x.identity = e.target.checked || undefined))} />
                         </td>
                       )}
-                      <td><input value={a.defaultValue ?? ''} maxLength={4000} onChange={(e) => editAttr(a.id, (x) => void (x.defaultValue = e.target.value || undefined))} /></td>
+                      <td><input value={a.defaultValue ?? ''} maxLength={4000} aria-label={`Default: ${who}`} onChange={(e) => editAttr(a.id, (x) => void (x.defaultValue = e.target.value || undefined))} /></td>
                       <td>
                         <select
-                          value={a.domainId ?? ''} disabled={locked}
+                          value={a.domainId ?? ''} disabled={locked} aria-label={`Domain: ${who}`}
                           onChange={(e) => editAttr(a.id, (x) => {
                             const d = domains.find((dm) => dm.id === e.target.value);
                             x.domainId = d?.id;
@@ -243,7 +249,7 @@ export function EntityEditor({ id }: { id: Id }) {
             </Field>
             <div className="field" style={{ width: 330 }}>
               <span>Business term</span>
-              <select disabled={!selected} value={selected?.termId ?? ''} onChange={(e) => selected && editAttr(selected.id, (x) => void (x.termId = e.target.value || undefined))}>
+              <select aria-label="Business term" disabled={!selected} value={selected?.termId ?? ''} onChange={(e) => selected && editAttr(selected.id, (x) => void (x.termId = e.target.value || undefined))}>
                 <option value="">—</option>
                 {glossary.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
@@ -259,7 +265,7 @@ export function EntityEditor({ id }: { id: Id }) {
           </div>
           <details>
             <summary>Properties of {selected?.name || words.one}</summary>
-            {selected && <PropsEditor key={selected.id} value={selected.props} onChange={(props) => editAttr(selected.id, (x) => void (x.props = props))} />}
+            {selected && <PropsEditor key={selected.id} defs={propertyDefs} applies="attribute" value={selected.props} onChange={(props) => editAttr(selected.id, (x) => void (x.props = props))} />}
           </details>
         </>
       )}
@@ -334,6 +340,26 @@ export function EntityEditor({ id }: { id: Id }) {
                   );
                 })}
               </div>
+              {physical && model.platform && INDEX_DESC.has(model.platform) && (
+                <div className="chips">
+                  <span className="muted">Sort order:</span>
+                  {ix.attributeIds.map((aid) => {
+                    const desc = ix.descIds?.includes(aid) ?? false;
+                    return (
+                      <button
+                        key={aid} className={desc ? 'chip on' : 'chip'} aria-pressed={desc} data-testid="index-desc"
+                        onClick={() => edit((d) => {
+                          const target = d.indexes.find((x) => x.id === ix.id)!;
+                          const next = desc ? (target.descIds ?? []).filter((x) => x !== aid) : [...(target.descIds ?? []), aid];
+                          target.descIds = next.length ? next : undefined;
+                        })}
+                      >
+                        {draft.attributes.find((a) => a.id === aid)?.name} {desc ? 'DESC' : 'ASC'}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {physical && feat?.include && (!ix.kind || ix.kind === 'gist' || !feat.kinds.includes(ix.kind)) && (
                 <div className="chips">
                   <span className="muted">Included (non-key) columns:</span>
@@ -447,7 +473,7 @@ export function EntityEditor({ id }: { id: Id }) {
           )}
           <div className="field">
             <span>Properties</span>
-            <PropsEditor value={draft.props} onChange={(props) => edit((d) => void (d.props = props))} />
+            <PropsEditor defs={propertyDefs} applies="entity" value={draft.props} onChange={(props) => edit((d) => void (d.props = props))} />
           </div>
           {physical && !view && (
             <Field label="Storage clause (after the column list: partitioning, clustering, tablespace...)" wide>
@@ -470,7 +496,7 @@ export function EntityEditor({ id }: { id: Id }) {
         </>
       )}
 
-      {tab === 'ddl' && model.platform && <pre className="code" data-testid="entity-ddl">{tableDDL(model.platform, draft)}</pre>}
+      {tab === 'ddl' && model.platform && <pre className="code" data-testid="entity-ddl">{tableDDL(model.platform, draft, domains)}</pre>}
     </Modal>
   );
 }

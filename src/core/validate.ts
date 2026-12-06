@@ -1,4 +1,4 @@
-import type { DataModel, Entity, Id, NamingStandards, Relationship } from './types';
+import type { DataModel, Entity, Id, NamingStandards, PropertyDef, Relationship } from './types';
 import { LOGICAL_TYPES } from './datatypes';
 import { DIALECT, effectiveIndex, indexInfo, isReserved, NAME_LIMIT } from './ddl';
 import { splitWords } from './naming';
@@ -23,8 +23,8 @@ export type RuleOverrides = Record<string, Severity | 'off'>;
 export const ruleKey = (message: string): string => message.replace(/"[^"]*"/g, '"…"').replace(/\d+/g, 'N').replace(/: .*$/, '').slice(0, 200);
 
 /** Child columns of a relationship, in parent key order. */
-function fkColumns(model: DataModel, r: Relationship): Id[] {
-  const parent = model.entities.find((e) => e.id === r.parentId);
+function fkColumns(model: DataModel, r: Relationship, byId?: Map<Id, DataModel['entities'][number]>): Id[] {
+  const parent = byId ? byId.get(r.parentId) : model.entities.find((e) => e.id === r.parentId);
   if (!parent) return [];
   const out: Id[] = [];
   for (const pa of parent.attributes) {
@@ -68,10 +68,42 @@ const NEEDS_LENGTH = /^(VARCHAR2?|NVARCHAR2?|VARBINARY|RAW)$/;
  * Model validation: structural errors, platform limits, modeling hygiene and governance.
  * `overrides` changes the severity of a rule or switches it off (see ruleKey).
  */
-export function validateModel(model: DataModel, overrides: RuleOverrides = {}, naming?: NamingStandards): Issue[] {
+/** Document-level settings some rules need. */
+export interface ValidateContext {
+  naming?: NamingStandards;
+  propertyDefs?: PropertyDef[];
+}
+
+export function validateModel(model: DataModel, overrides: RuleOverrides = {}, ctx: ValidateContext = {}): Issue[] {
   const issues: Issue[] = [];
+  // Lookups by id: large models must not pay entities x relationships.
+  const byId = new Map(model.entities.map((e) => [e.id, e]));
+  const parentRels = new Map<Id, Relationship[]>();
+  for (const r of model.relationships) {
+    if (r.parentId === r.childId) continue;
+    const list = parentRels.get(r.childId);
+    if (list) list.push(r);
+    else parentRels.set(r.childId, [r]);
+  }
   const add = (severity: Severity, message: string, entityId?: Id, relId?: Id) =>
     issues.push({ severity, message, entityId, relId, rule: '' });
+  const naming = ctx.naming;
+  const defs = ctx.propertyDefs ?? [];
+  const checkProps = (owner: string, props: Record<string, string> | undefined, applies: 'entity' | 'attribute', entityId: Id) => {
+    for (const def of defs) {
+      if (def.appliesTo !== 'both' && def.appliesTo !== applies) continue;
+      const v = props?.[def.name];
+      if (v === undefined || v.trim() === '') {
+        if (def.required) add('warning', `${owner} has no value for required property "${def.name}".`, entityId);
+        continue;
+      }
+      const t = v.trim();
+      if (def.type === 'number' && !/^-?\d+(\.\d+)?$/.test(t)) add('warning', `${owner}: property "${def.name}" must be a number, not "${v}".`, entityId);
+      if (def.type === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(t) || Number.isNaN(Date.parse(t)))) add('warning', `${owner}: property "${def.name}" must be a date (YYYY-MM-DD), not "${v}".`, entityId);
+      if (def.type === 'boolean' && t !== 'true' && t !== 'false') add('warning', `${owner}: property "${def.name}" must be true or false, not "${v}".`, entityId);
+      if (def.type === 'list' && def.options?.length && !def.options.includes(t)) add('warning', `${owner}: "${v}" is not an allowed value of property "${def.name}".`, entityId);
+    }
+  };
   const physical = model.kind === 'physical';
   const platform = model.platform;
   const limit = physical && platform ? NAME_LIMIT[platform] : 0;
@@ -106,9 +138,7 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
     const classified = (e.tags?.length ?? 0) > 0 || e.attributes.some((a) => a.tags?.length);
     if (classified && !e.owner?.trim()) add('warning', `${noun} "${e.name}" holds classified data but has no data owner.`, e.id);
     // Dimensional and Data Vault structure rules.
-    const parentRoles = model.relationships
-      .filter((r) => r.childId === e.id && r.parentId !== e.id)
-      .map((r) => model.entities.find((x) => x.id === r.parentId)?.role);
+    const parentRoles = (parentRels.get(e.id) ?? []).map((r) => byId.get(r.parentId)?.role);
     if (e.role === 'fact' && !parentRoles.includes('dimension')) add('warning', `Fact "${e.name}" references no dimension.`, e.id);
     if (e.role === 'hub' && parentRoles.length) add('warning', `Hub "${e.name}" must not depend on other tables.`, e.id);
     if (e.role === 'link' && parentRoles.filter((r) => r === 'hub').length < 2) add('warning', `Link "${e.name}" should reference at least two hubs.`, e.id);
@@ -118,6 +148,10 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
       if (platform && DIALECT[platform].checks === 'none') add('warning', `Check constraint "${c.name}" on "${e.name}" is not supported on ${platform} and is left out of the DDL.`, e.id);
     }
     if (!e.definition?.trim()) add('info', `${noun} "${e.name}" has no definition.`, e.id);
+    if (defs.length) {
+      checkProps(`${noun} "${e.name}"`, e.props, 'entity', e.id);
+      for (const a of e.attributes) checkProps(`"${e.name}.${a.name}"`, a.props, 'attribute', e.id);
+    }
     const seen = new Set<string>();
     for (const a of e.attributes) {
       const n = a.name.toLowerCase();
@@ -179,8 +213,8 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
 
   const relNames = new Set<string>();
   for (const r of model.relationships) {
-    const parent = model.entities.find((e) => e.id === r.parentId);
-    const child = model.entities.find((e) => e.id === r.childId);
+    const parent = byId.get(r.parentId);
+    const child = byId.get(r.childId);
     if (!parent || !child) {
       add('error', `Relationship "${r.name}" references a missing entity.`, undefined, r.id);
       continue;
@@ -208,8 +242,8 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
     }
     if (platform && DIALECT[platform].indexes !== 'none') {
       for (const r of model.relationships) {
-        const child = model.entities.find((e) => e.id === r.childId);
-        const cols = fkColumns(model, r);
+        const child = byId.get(r.childId);
+        const cols = fkColumns(model, r, byId);
         if (child && cols.length && !hasSupportingIndex(child, cols)) {
           issues.push({ severity: 'info', message: `Foreign key "${r.name}" on "${child.name}" has no supporting index.`, entityId: child.id, relId: r.id, fix: 'index-fk', rule: '' });
         }
@@ -240,7 +274,7 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
           const key = [...cycle].sort().join('|');
           if (!reported.has(key)) {
             reported.add(key);
-            const names = cycle.map((id) => model.entities.find((e) => e.id === id)?.name ?? '?');
+            const names = cycle.map((id) => byId.get(id)?.name ?? '?');
             add('warning', `Circular foreign key dependency: ${[...names, names[0]].join(' -> ')}.`, kid);
           }
         } else if (!state.get(kid)) {
@@ -250,9 +284,19 @@ export function validateModel(model: DataModel, overrides: RuleOverrides = {}, n
       }
     }
   }
+  // Security roles and business data objects.
+  const roleNames = new Set<string>();
+  for (const r of model.roles ?? []) {
+    if (roleNames.has(r.name.toLowerCase())) add('error', `Duplicate role name "${r.name}".`);
+    roleNames.add(r.name.toLowerCase());
+    if (!r.privileges.length) add('info', `Role "${r.name}" has no privileges.`);
+  }
+  for (const g of model.groups ?? []) {
+    if (!g.entityIds.length) add('info', `Business data object "${g.name}" has no members.`);
+  }
   // Subtype clusters.
   for (const c of model.clusters ?? []) {
-    const sup = model.entities.find((e) => e.id === c.supertypeId);
+    const sup = byId.get(c.supertypeId);
     const members = model.relationships.filter((r) => r.clusterId === c.id);
     if (sup && members.length === 1) add('info', `Subtype cluster under "${sup.name}" has a single subtype.`, sup.id);
     if (sup && c.exclusive && !c.discriminatorAttrId) add('info', `Exclusive subtype cluster under "${sup.name}" has no discriminator attribute.`, sup.id);

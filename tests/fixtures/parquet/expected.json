@@ -1,0 +1,1009 @@
+{
+ "legacy.parquet": {
+  "rows": 1,
+  "createdBy": "parquet-cpp-arrow version 26.0.1",
+  "columns": [
+   {
+    "path": "id",
+    "physical": "INT32",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 0,
+    "maxRep": 0
+   },
+   {
+    "path": "name",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "ts",
+    "physical": "INT96",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   }
+  ],
+  "elements": [
+   {
+    "name": "schema",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": 3,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "id",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "name",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "ts",
+    "type": "INT96",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   }
+  ]
+ },
+ "modern.parquet": {
+  "rows": 1,
+  "createdBy": "parquet-cpp-arrow version 26.0.1",
+  "columns": [
+   {
+    "path": "id",
+    "physical": "FIXED_LEN_BYTE_ARRAY",
+    "converted": "NONE",
+    "logical": {
+     "Type": "UUID"
+    },
+    "length": 16,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 0,
+    "maxRep": 0
+   },
+   {
+    "path": "ratio",
+    "physical": "FIXED_LEN_BYTE_ARRAY",
+    "converted": "NONE",
+    "logical": {
+     "Type": "Float16"
+    },
+    "length": 2,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "payload",
+    "physical": "BYTE_ARRAY",
+    "converted": "JSON",
+    "logical": {
+     "Type": "JSON"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "ts_ns",
+    "physical": "INT64",
+    "converted": "NONE",
+    "logical": {
+     "Type": "Timestamp",
+     "isAdjustedToUTC": true,
+     "timeUnit": "nanoseconds",
+     "is_from_converted_type": false,
+     "force_set_converted_type": false
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "big",
+    "physical": "FIXED_LEN_BYTE_ARRAY",
+    "converted": "DECIMAL",
+    "logical": {
+     "Type": "Decimal",
+     "precision": 30,
+     "scale": 4
+    },
+    "length": 13,
+    "precision": 30,
+    "scale": 4,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "u64",
+    "physical": "INT64",
+    "converted": "UINT_64",
+    "logical": {
+     "Type": "Int",
+     "bitWidth": 64,
+     "isSigned": false
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "matrix.list.element.list.element",
+    "physical": "INT32",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 5,
+    "maxRep": 2
+   }
+  ],
+  "elements": [
+   {
+    "name": "schema",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": 7,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "id",
+    "type": "FIXED_LEN_BYTE_ARRAY",
+    "typeLength": 16,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": "UUIDType()"
+   },
+   {
+    "name": "ratio",
+    "type": "FIXED_LEN_BYTE_ARRAY",
+    "typeLength": 2,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": "Float16Type()"
+   },
+   {
+    "name": "payload",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "JSON",
+    "scale": null,
+    "precision": null,
+    "logical": "JsonType()"
+   },
+   {
+    "name": "ts_ns",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": "TimestampType(isAdjustedToUTC=1, unit=TimeUnit(MILLIS=<null>, MICROS=<null>, NANOS=NanoSeconds()))"
+   },
+   {
+    "name": "big",
+    "type": "FIXED_LEN_BYTE_ARRAY",
+    "typeLength": 13,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "DECIMAL",
+    "scale": 4,
+    "precision": 30,
+    "logical": "DecimalType(scale=4, precision=30)"
+   },
+   {
+    "name": "u64",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UINT_64",
+    "scale": null,
+    "precision": null,
+    "logical": "IntType(bitWidth=@, isSigned=0)"
+   },
+   {
+    "name": "matrix",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 1,
+    "converted": "LIST",
+    "scale": null,
+    "precision": null,
+    "logical": "ListType()"
+   },
+   {
+    "name": "list",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REPEATED",
+    "numChildren": 1,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "element",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 1,
+    "converted": "LIST",
+    "scale": null,
+    "precision": null,
+    "logical": "ListType()"
+   },
+   {
+    "name": "list",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REPEATED",
+    "numChildren": 1,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "element",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   }
+  ]
+ },
+ "orders.parquet": {
+  "rows": 1,
+  "createdBy": "parquet-cpp-arrow version 26.0.1",
+  "columns": [
+   {
+    "path": "order_id",
+    "physical": "INT64",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 0,
+    "maxRep": 0
+   },
+   {
+    "path": "customer_code",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 0,
+    "maxRep": 0
+   },
+   {
+    "path": "status",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "total",
+    "physical": "FIXED_LEN_BYTE_ARRAY",
+    "converted": "DECIMAL",
+    "logical": {
+     "Type": "Decimal",
+     "precision": 12,
+     "scale": 2
+    },
+    "length": 6,
+    "precision": 12,
+    "scale": 2,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "discount",
+    "physical": "FLOAT",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "weight_kg",
+    "physical": "DOUBLE",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "paid",
+    "physical": "BOOLEAN",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "placed_at",
+    "physical": "INT64",
+    "converted": "TIMESTAMP_MICROS",
+    "logical": {
+     "Type": "Timestamp",
+     "isAdjustedToUTC": true,
+     "timeUnit": "microseconds",
+     "is_from_converted_type": false,
+     "force_set_converted_type": false
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 0,
+    "maxRep": 0
+   },
+   {
+    "path": "local_time",
+    "physical": "INT64",
+    "converted": "NONE",
+    "logical": {
+     "Type": "Timestamp",
+     "isAdjustedToUTC": false,
+     "timeUnit": "milliseconds",
+     "is_from_converted_type": false,
+     "force_set_converted_type": false
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "ship_date",
+    "physical": "INT32",
+    "converted": "DATE",
+    "logical": {
+     "Type": "Date"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "pickup_time",
+    "physical": "INT64",
+    "converted": "NONE",
+    "logical": {
+     "Type": "Time",
+     "isAdjustedToUTC": false,
+     "timeUnit": "microseconds"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "small",
+    "physical": "INT32",
+    "converted": "INT_16",
+    "logical": {
+     "Type": "Int",
+     "bitWidth": 16,
+     "isSigned": true
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "tiny",
+    "physical": "INT32",
+    "converted": "INT_8",
+    "logical": {
+     "Type": "Int",
+     "bitWidth": 8,
+     "isSigned": true
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "unsigned",
+    "physical": "INT32",
+    "converted": "UINT_32",
+    "logical": {
+     "Type": "Int",
+     "bitWidth": 32,
+     "isSigned": false
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "blob",
+    "physical": "BYTE_ARRAY",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "fixed",
+    "physical": "FIXED_LEN_BYTE_ARRAY",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 16,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "tags.list.element",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 3,
+    "maxRep": 1
+   },
+   {
+    "path": "ship_to.street",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 2,
+    "maxRep": 0
+   },
+   {
+    "path": "ship_to.zip",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 1,
+    "maxRep": 0
+   },
+   {
+    "path": "lines.list.element.sku",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 3,
+    "maxRep": 1
+   },
+   {
+    "path": "lines.list.element.qty",
+    "physical": "INT32",
+    "converted": "NONE",
+    "logical": {
+     "Type": "None"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 4,
+    "maxRep": 1
+   },
+   {
+    "path": "attrs.key_value.key",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 2,
+    "maxRep": 1
+   },
+   {
+    "path": "attrs.key_value.value",
+    "physical": "BYTE_ARRAY",
+    "converted": "UTF8",
+    "logical": {
+     "Type": "String"
+    },
+    "length": 0,
+    "precision": -1,
+    "scale": -1,
+    "maxDef": 3,
+    "maxRep": 1
+   }
+  ],
+  "elements": [
+   {
+    "name": "schema",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": 20,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "order_id",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "customer_code",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "status",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "total",
+    "type": "FIXED_LEN_BYTE_ARRAY",
+    "typeLength": 6,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "DECIMAL",
+    "scale": 2,
+    "precision": 12,
+    "logical": "DecimalType(scale=2, precision=12)"
+   },
+   {
+    "name": "discount",
+    "type": "FLOAT",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "weight_kg",
+    "type": "DOUBLE",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "paid",
+    "type": "BOOLEAN",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "placed_at",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": "TIMESTAMP_MICROS",
+    "scale": null,
+    "precision": null,
+    "logical": "TimestampType(isAdjustedToUTC=1, unit=TimeUnit(MILLIS=<null>, MICROS=MicroSeconds(), NANOS=<null>))"
+   },
+   {
+    "name": "local_time",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "TIMESTAMP_MILLIS",
+    "scale": null,
+    "precision": null,
+    "logical": "TimestampType(isAdjustedToUTC=0, unit=TimeUnit(MILLIS=MilliSeconds(), MICROS=<null>, NANOS=<null>))"
+   },
+   {
+    "name": "ship_date",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "DATE",
+    "scale": null,
+    "precision": null,
+    "logical": "DateType()"
+   },
+   {
+    "name": "pickup_time",
+    "type": "INT64",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": "TimeType(isAdjustedToUTC=0, unit=TimeUnit(MILLIS=<null>, MICROS=MicroSeconds(), NANOS=<null>))"
+   },
+   {
+    "name": "small",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "INT_16",
+    "scale": null,
+    "precision": null,
+    "logical": "IntType(bitWidth=\u0010, isSigned=1)"
+   },
+   {
+    "name": "tiny",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "INT_8",
+    "scale": null,
+    "precision": null,
+    "logical": "IntType(bitWidth=\b, isSigned=1)"
+   },
+   {
+    "name": "unsigned",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UINT_32",
+    "scale": null,
+    "precision": null,
+    "logical": "IntType(bitWidth= , isSigned=0)"
+   },
+   {
+    "name": "blob",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "fixed",
+    "type": "FIXED_LEN_BYTE_ARRAY",
+    "typeLength": 16,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "tags",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 1,
+    "converted": "LIST",
+    "scale": null,
+    "precision": null,
+    "logical": "ListType()"
+   },
+   {
+    "name": "list",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REPEATED",
+    "numChildren": 1,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "element",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "ship_to",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 2,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "street",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "zip",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "lines",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 1,
+    "converted": "LIST",
+    "scale": null,
+    "precision": null,
+    "logical": "ListType()"
+   },
+   {
+    "name": "list",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REPEATED",
+    "numChildren": 1,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "element",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 2,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "sku",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "qty",
+    "type": "INT32",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "attrs",
+    "type": null,
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": 1,
+    "converted": "MAP",
+    "scale": null,
+    "precision": null,
+    "logical": "MapType()"
+   },
+   {
+    "name": "key_value",
+    "type": null,
+    "typeLength": null,
+    "repetition": "REPEATED",
+    "numChildren": 2,
+    "converted": null,
+    "scale": null,
+    "precision": null,
+    "logical": null
+   },
+   {
+    "name": "key",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "REQUIRED",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   },
+   {
+    "name": "value",
+    "type": "BYTE_ARRAY",
+    "typeLength": null,
+    "repetition": "OPTIONAL",
+    "numChildren": null,
+    "converted": "UTF8",
+    "scale": null,
+    "precision": null,
+    "logical": "StringType()"
+   }
+  ]
+ }
+}

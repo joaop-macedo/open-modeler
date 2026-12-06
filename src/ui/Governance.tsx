@@ -125,8 +125,8 @@ export function TagsDialog() {
             {rows.map((t) => (
               <tr key={t.key}>
                 <td className="c"><input type="color" value={t.color} aria-label={`Colour of ${t.name}`} onChange={(e) => patch(t.key, { color: e.target.value })} /></td>
-                <td><input value={t.name} maxLength={64} onChange={(e) => { setError(''); patch(t.key, { name: e.target.value }); }} /></td>
-                <td><input value={t.description ?? ''} maxLength={2000} onChange={(e) => patch(t.key, { description: e.target.value })} /></td>
+                <td><input value={t.name} maxLength={64} aria-label="Tag name" onChange={(e) => { setError(''); patch(t.key, { name: e.target.value }); }} /></td>
+                <td><input value={t.description ?? ''} maxLength={2000} aria-label={`Meaning of ${t.name || 'the tag'}`} onChange={(e) => patch(t.key, { description: e.target.value })} /></td>
                 <td className="c"><button onClick={() => setRows((r) => r.filter((x) => x.key !== t.key))}>Delete</button></td>
               </tr>
             ))}

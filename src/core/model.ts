@@ -168,7 +168,9 @@ function removeAttr(entity: Entity, attrId: Id): void {
   for (const ix of entity.indexes) {
     ix.attributeIds = ix.attributeIds.filter((x) => x !== attrId);
     if (ix.includeIds) ix.includeIds = ix.includeIds.filter((x) => x !== attrId);
+    if (ix.descIds) ix.descIds = ix.descIds.filter((x) => x !== attrId);
   }
+  if (entity.checks?.some((c) => c.generated?.attrId === attrId)) entity.checks = entity.checks.filter((c) => c.generated?.attrId !== attrId);
   entity.indexes = entity.indexes.filter((ix) => ix.attributeIds.length > 0);
 }
 
@@ -410,6 +412,7 @@ export interface RelPatch {
   onDelete?: Relationship['onDelete'];
   onUpdate?: Relationship['onUpdate'];
   definition?: string;
+  embedded?: boolean;
 }
 
 /** Returns an explanatory note when the requested type could not be applied. */
@@ -439,6 +442,7 @@ export function updateRelationship(model: DataModel, relId: Id, patch: RelPatch)
   }
   if (r.type !== 'non-identifying') r.optional = false;
   if (r.parentId === r.childId && r.type === 'non-identifying') r.optional = true;
+  if (!r.embedded || r.type === 'many-to-many' || r.parentId === r.childId) delete r.embedded;
   syncForeignKeys(model);
   return note;
 }
@@ -449,6 +453,8 @@ export function deleteEntities(model: DataModel, ids: Id[]): void {
     deleteRelationship(model, r.id);
   }
   model.entities = model.entities.filter((e) => !kill.has(e.id));
+  for (const r of model.roles ?? []) r.privileges = r.privileges.filter((p) => !kill.has(p.entityId));
+  for (const g of model.groups ?? []) g.entityIds = g.entityIds.filter((id) => !kill.has(id));
   for (const s of model.submodels) {
     s.entityIds = s.entityIds.filter((id) => !kill.has(id));
     for (const id of ids) delete s.positions[id];
@@ -496,10 +502,8 @@ export function duplicateEntities(model: DataModel, submodelId: Id, ids: Id[]): 
         attrMap.set(a.id, na.id);
         return na;
       }),
-      indexes: src.indexes.map((ix) => ({
-        ...ix, id: uid(), attributeIds: ix.attributeIds.map((x) => attrMap.get(x)!),
-        ...(ix.includeIds ? { includeIds: ix.includeIds.map((x) => attrMap.get(x)!) } : {}),
-      })),
+      indexes: remapIndexes(src.indexes, attrMap),
+      checks: remapChecks(src.checks, attrMap),
     };
     model.entities.push(copy);
     const p = sub.positions[id] ?? main.positions[id] ?? { x: 0, y: 0 };
@@ -578,4 +582,133 @@ export function convertModelPlatform(model: DataModel, platform: Platform): void
   }
   model.platform = platform;
   syncForeignKeys(model);
+}
+
+/** Copies of indexes with new ids and attribute ids translated through `attrMap`. */
+export function remapIndexes(indexes: Entity['indexes'], attrMap: Map<Id, Id>): Entity['indexes'] {
+  const map = (ids?: Id[]) => ids?.map((x) => attrMap.get(x)).filter((x): x is Id => !!x);
+  return indexes
+    .map((ix) => {
+      const out = { ...ix, id: uid(), attributeIds: map(ix.attributeIds)! };
+      if (ix.includeIds) out.includeIds = map(ix.includeIds);
+      if (ix.descIds) out.descIds = map(ix.descIds);
+      return out;
+    })
+    .filter((ix) => ix.attributeIds.length > 0);
+}
+
+/** Copies of check constraints with new ids; a generated check follows its column. */
+export function remapChecks(checks: Entity['checks'], attrMap: Map<Id, Id>): Entity['checks'] {
+  if (!checks?.length) return undefined;
+  const out = checks
+    .map((c) => {
+      if (!c.generated) return { ...c, id: uid() };
+      const attrId = attrMap.get(c.generated.attrId);
+      return attrId ? { ...c, id: uid(), generated: { ...c.generated, attrId } } : null;
+    })
+    .filter((c): c is NonNullable<typeof c> => !!c);
+  return out.length ? out : undefined;
+}
+
+// --- Copy and paste between models -------------------------------------------------------------
+
+export interface ClipboardData {
+  kind: ModelKind;
+  platform?: Platform;
+  entities: Entity[];
+  /** Relationships whose two ends are both copied. */
+  relationships: Relationship[];
+  positions: Record<Id, Point>;
+}
+
+/** Plain-data copy of the selected entities and of the relationships among them. */
+export function copyEntities(model: DataModel, sub: Submodel, ids: Id[]): ClipboardData | null {
+  const set = new Set(ids);
+  const entities = model.entities.filter((e) => set.has(e.id));
+  if (!entities.length) return null;
+  const main = mainSubmodel(model);
+  const positions: Record<Id, Point> = {};
+  for (const e of entities) positions[e.id] = { ...(sub.positions[e.id] ?? main.positions[e.id] ?? { x: 0, y: 0 }) };
+  return clone({
+    kind: model.kind,
+    platform: model.platform,
+    entities,
+    relationships: model.relationships.filter((r) => set.has(r.parentId) && set.has(r.childId) && !r.clusterId),
+    positions,
+  });
+}
+
+/**
+ * Pastes copied entities into `model` with new ids and free names. Data types are converted when
+ * the model is of another kind or platform. Many-to-many relationships are dropped when pasting
+ * into a physical model (it has none). The copies' top-left corner lands at `at`. Returns the new ids.
+ */
+export function pasteEntities(model: DataModel, submodelId: Id, data: ClipboardData, at: Point): { ids: Id[]; notes: string[] } {
+  const notes: string[] = [];
+  const from = data.kind === 'physical' ? data.platform : undefined;
+  const to = model.kind === 'physical' ? model.platform : undefined;
+  const convert = from !== to || data.kind !== model.kind;
+  const sep = model.kind === 'physical' ? '_' : ' ';
+  const entityMap = new Map<Id, Id>();
+  const attrMap = new Map<Id, Id>();
+  const created: Entity[] = [];
+  for (const src of clone(data.entities)) {
+    const ne: Entity = {
+      ...src,
+      id: uid(),
+      name: uniqueName(src.name, [...model.entities.map((e) => e.name), ...created.map((e) => e.name)], sep),
+      sourceId: undefined,
+      attributes: src.attributes.map((a) => {
+        const na = { ...a, id: uid(), sourceId: undefined };
+        if (convert) {
+          const t = convertType(a, from, to);
+          na.dataType = t.dataType;
+          na.length = t.length;
+          na.scale = t.scale;
+        }
+        if (model.kind !== 'physical') delete na.identity;
+        attrMap.set(a.id, na.id);
+        return na;
+      }),
+      indexes: [],
+    };
+    ne.indexes = remapIndexes(src.indexes, attrMap);
+    ne.checks = remapChecks(src.checks, attrMap);
+    if (model.kind !== 'physical') delete ne.storage;
+    entityMap.set(src.id, ne.id);
+    created.push(ne);
+  }
+  model.entities.push(...created);
+  for (const r of clone(data.relationships)) {
+    if (r.type === 'many-to-many' && model.kind === 'physical') {
+      notes.push(`Many-to-many relationship ${r.name} was not pasted: physical models resolve it with an associative table.`);
+      continue;
+    }
+    model.relationships.push({
+      ...r,
+      id: uid(),
+      name: uniqueName(r.name, model.relationships.map((x) => x.name), '_'),
+      parentId: entityMap.get(r.parentId)!,
+      childId: entityMap.get(r.childId)!,
+      sourceId: undefined,
+      clusterId: undefined,
+      pairs: r.pairs.map((p) => ({ ...p, parentAttrId: attrMap.get(p.parentAttrId)!, childAttrId: attrMap.get(p.childAttrId)! })),
+    });
+  }
+  const pts = Object.values(data.positions);
+  const minX = pts.length ? Math.min(...pts.map((p) => p.x)) : 0;
+  const minY = pts.length ? Math.min(...pts.map((p) => p.y)) : 0;
+  const main = mainSubmodel(model);
+  const sub = model.submodels.find((s) => s.id === submodelId) ?? main;
+  for (const [oldId, newId] of entityMap) {
+    const p = data.positions[oldId] ?? { x: minX, y: minY };
+    const np = { x: Math.round(p.x - minX + at.x), y: Math.round(p.y - minY + at.y) };
+    main.positions[newId] = np;
+    if (!sub.isMain) {
+      sub.entityIds.push(newId);
+      sub.positions[newId] = { ...np };
+    }
+  }
+  syncForeignKeys(model);
+  return { ids: [...entityMap.values()], notes };
 }

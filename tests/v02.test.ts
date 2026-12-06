@@ -235,7 +235,9 @@ describe('exports', () => {
     const phys = deriveModel(doc, logical, 'physical', 'postgres', 'P');
     doc.models.push(phys);
     const csv = dictionaryCsv(doc);
-    expect(csv).toContain('Logical,Logical,,Customer,dimension,Email Address,VARCHAR(255),Y,,,,,Confidential; PII,Customer,Sales Operations,J. Macedo,A person or organization that places orders.,');
+    // one row per entity with its own values, then one per attribute with the attribute's
+    expect(csv).toContain('Logical,Logical,,Customer,,Dimension,,,,,,,Confidential,Customer,Sales Operations,J. Macedo,A person or organization that places orders.,,,');
+    expect(csv).toContain('Logical,Logical,,Customer,Email Address,,VARCHAR(255),Y,,,,,PII,,,,,,,');
     expect(csv.split('\r\n').length).toBeGreaterThan(40);
 
     const schema = JSON.parse(jsonSchema(phys));

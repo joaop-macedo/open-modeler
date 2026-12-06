@@ -2,6 +2,8 @@
 // XML parts in a ZIP container. All model text is XML-escaped and stripped of characters
 // that XML 1.0 does not allow.
 import type { ModelDocument } from './types';
+import { reportModels, reportWants, type ReportOptions, type ReportSection } from './report';
+import { tableDDL } from './ddl';
 import { ENTITY_ROLES, KIND_LABEL, PLATFORM_LABEL } from './types';
 import { formatType } from './datatypes';
 import { nodeLabel, validMappings } from './governance';
@@ -50,12 +52,15 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </w:styles>`;
 
 /** Builds the .docx bytes. `generatedAt` is printed on the cover (pass an ISO date string). */
-export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array<ArrayBuffer> {
+export function generateDocx(doc: ModelDocument, generatedAt = '', options: ReportOptions = {}): Uint8Array<ArrayBuffer> {
   const body: string[] = [];
-  body.push(para(doc.name, 'Title'));
-  body.push(para(`Data dictionary${generatedAt ? ' · ' + generatedAt : ''} · ${doc.models.length} model(s)`, 'Subtle'));
+  const want = (sec: ReportSection) => reportWants(options, sec);
+  const models = reportModels(doc, options);
+  const mono = '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>';
+  body.push(para(options.title?.trim() || doc.name, 'Title'));
+  body.push(para(`Data dictionary${generatedAt ? ' · ' + generatedAt : ''} · ${models.length} model(s)`, 'Subtle'));
   const term = new Map(doc.glossary.map((t) => [t.id, t.name]));
-  for (const m of doc.models) {
+  for (const m of models) {
     const fk = fkAttrIds(m);
     const tables = m.entities.filter((e) => e.kind === 'table');
     const kind = m.kind === 'physical' && m.platform ? `Physical · ${PLATFORM_LABEL[m.platform]}` : KIND_LABEL[m.kind];
@@ -74,12 +79,12 @@ export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array<A
         e.scd ? `SCD type ${e.scd}` : '',
         ...Object.entries(e.props ?? {}).map(([k, v]) => `${k}: ${v}`),
       ].filter(Boolean);
-      if (facts.length) body.push(para(facts.join(' · '), 'Subtle'));
+      if (facts.length && want('governance')) body.push(para(facts.join(' · '), 'Subtle'));
       if (e.kind === 'view') {
-        body.push(para(e.viewSql ?? '', undefined, '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>'));
+        body.push(para(e.viewSql ?? '', undefined, mono));
         continue;
       }
-      body.push(table(
+      if (want('columns')) body.push(table(
         ['Name', 'Data type', 'Null', 'Key', 'Default', 'Classification', 'Definition'],
         e.attributes.map((a) => [
           a.name, formatType(a), a.nullable ? 'Yes' : 'No', [a.isPK ? 'PK' : '', fk.has(a.id) ? 'FK' : ''].filter(Boolean).join(', '),
@@ -88,16 +93,19 @@ export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array<A
         ]),
         [1900, 1300, 600, 700, 1000, 1300, 2700],
       ));
-      if (e.checks?.length) body.push(table(['Check constraint', 'Expression'], e.checks.map((c) => [c.name, c.expression]), [3000, 6500]));
-      if (e.indexes.length) {
+      if (e.checks?.length && want('keys')) body.push(table(['Check constraint', 'Expression'], e.checks.map((c) => [c.name, c.expression]), [3000, 6500]));
+      if (e.indexes.length && want('keys')) {
         body.push(table(
           ['Index', 'Unique', 'Kind', 'Columns', 'Filter'],
           e.indexes.map((ix) => [ix.name, ix.unique ? 'Yes' : 'No', ix.kind ?? '', ix.attributeIds.map((id) => e.attributes.find((a) => a.id === id)?.name ?? '?').join(', '), ix.where ?? '']),
           [2600, 800, 1100, 3000, 2000],
         ));
       }
+      if (want('ddl') && m.kind === 'physical' && m.platform) {
+        for (const line of tableDDL(m.platform, e, doc.domains).trimEnd().split('\n')) body.push(para(line, undefined, mono));
+      }
     }
-    if (m.relationships.length) {
+    if (m.relationships.length && want('relationships')) {
       body.push(para('Relationships', 'Heading2'));
       body.push(table(
         ['Name', 'Parent', 'Child', 'Type', 'Columns'],
@@ -111,11 +119,20 @@ export function generateDocx(doc: ModelDocument, generatedAt = ''): Uint8Array<A
       ));
     }
   }
-  if (doc.glossary.length) {
+  if (doc.domains.length && want('domains')) {
+    body.push(para('Domains', 'Heading1'));
+    body.push(table(
+      ['Name', 'Data type', 'Null', 'Default', 'Allowed values / rule', 'Definition'],
+      doc.domains.map((dm) => [dm.name, formatType(dm), dm.nullable ? 'Yes' : 'No', dm.defaultValue ?? '', [dm.values?.join(', '), dm.rule].filter(Boolean).join('; '), dm.definition ?? '']),
+      [1700, 1400, 600, 1100, 2000, 2700],
+    ));
+  }
+  if (doc.glossary.length && want('glossary')) {
     body.push(para('Business Glossary', 'Heading1'));
     body.push(table(['Term', 'Definition', 'Synonyms', 'Steward'], doc.glossary.map((t) => [t.name, t.definition ?? '', t.synonyms ?? '', t.steward ?? '']), [2000, 4500, 1700, 1300]));
   }
-  const mappings = validMappings(doc);
+  const ids = new Set(models.map((m) => m.id));
+  const mappings = want('mappings') ? validMappings(doc).filter((mp) => ids.has(mp.sourceModelId) || ids.has(mp.targetModelId)) : [];
   if (mappings.length) {
     body.push(para('Source-to-Target Mappings', 'Heading1'));
     body.push(table(

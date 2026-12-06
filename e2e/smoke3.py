@@ -1,4 +1,6 @@
 """Third browser pass: the version 0.2 features (governance, lineage, baselines, modeling depth)."""
+import csv
+import io
 import json
 import pathlib
 import re
@@ -191,7 +193,10 @@ with sync_playwright() as p:
             menu(page, "File", item)
         dl.value.save_as(str(OUT / name))
         files[name] = (OUT / name).read_text(encoding="utf-8-sig")
-    assert "Confidential; PII; LGPD" in files["dict.csv"] and "Sales Operations" in files["dict.csv"]
+    rows = list(csv.reader(io.StringIO(files["dict.csv"])))
+    cust = [r for r in rows if r[0] == "Physical - PostgreSQL" and r[3] == "CUSTOMER"]
+    assert cust[0][4] == "" and cust[0][12] == "Confidential" and cust[0][14] == "Sales Operations", cust[0]
+    assert any(r[4] == "EMAIL_ADDRESS" and r[12] == "PII; LGPD" for r in cust), cust
     assert json.loads(files["schema.json"])["$defs"]["CUSTOMER"]["properties"]["EMAIL_ADDRESS"]["x-classification"] == ["PII", "LGPD"]
     assert "to: ref('CUSTOMER')" in files["schema.yml"]
     with page.expect_download() as dl:
