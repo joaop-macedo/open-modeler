@@ -33,6 +33,7 @@ or its `.dm1` file format.
 | BPMN XML | Export and import of BPMN 2.0 with diagram interchange (positions, lanes, waypoints). Sub-process contents are written inside the sub-process with their own BPMNDiagram, as BPMN editors that drill down expect. Links to processes, entities and CRUD letters travel as extension elements and come back by id, then by name. Import keeps what Modeler cannot draw out with a note: boundary events become intermediate events, call activities collapsed sub-processes, message flows into a sub-process's content end at the sub-process |
 | Elsewhere | Explorer section with sub-process contents nested; SVG, PNG, JPEG and print of the open diagram; report section with the diagram and an activity table (HTML and Word); the sample has an Order to Cash process with a sub-process; command line `processes`, `export --format bpmn`, `import file.bpmn`, `validate --process` |
 
+## New in 1.0
 
 | Area | What was added |
 |---|---|
@@ -139,9 +140,9 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   choreography or conversation diagrams, no groups, nested lanes are flattened, no loop or multi-instance markers,
   no execution attributes (Camunda, Zeebe), no simulation. Data associations between a sub-process's content and
   the outer process are drawn to the sub-process. The XML reader takes UTF-8, UTF-16 and any encoding the XML
-  declaration names that the browser knows; it refuses DOCTYPEs. Files from bpmn.io/Camunda (via bpmn-moddle),
-  Signavio, Bizagi, Yaoqiang and Case Agile test files were read; Signavio, Camunda Modeler and other tools were not
-  run to open Modeler's output.
+  declaration names that the browser knows; it refuses DOCTYPEs. Read and tested: files as bpmn-moddle writes them
+  (the library bpmn.io and Camunda Modeler save with) and the Signavio, Bizagi, Yaoqiang and Case Agile files of the
+  bpmn-moddle test suite. No other BPMN tool was run to open Modeler's output.
 
 ## Verification status
 
@@ -166,7 +167,7 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
 - **Parquet against reference readers:** three files written by pyarrow (nested lists, structs, maps, decimals,
   every timestamp unit, UUID, FLOAT16, JSON, INT96); every footer element the reader decodes equals what DuckDB
   reports, and every leaf column's levels equal pyarrow's.
-- **Real PostgreSQL engine (9 of the 197 tests):** PGlite (PostgreSQL 19.0 in WebAssembly). Generated DDL runs,
+- **Real PostgreSQL engine (9 of the 232 tests):** PGlite (PostgreSQL 19.0 in WebAssembly). Generated DDL runs,
   checks are enforced, a generated trigger fires, the catalog reads back clean, domains and grants are created, an
   ALTER script on a table with data leaves zero differences. The `pg` driver reads the catalog over a real socket.
 - **SQL syntax:** 91 generated scripts parse in sqlglot for their dialect, 0 failing statements; PostgreSQL output
@@ -186,17 +187,19 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   network requests; axe-core finds no WCAG 2.1 A/AA violation on the main screen, the process editor, 35 dialogs
   and tabs (38 views).
 - **Older files:** files written by the real 0.1, 0.2 and 0.3 builds open in the browser; a file written by the real
-  0.4 command line opens in 1.0, validates and compares equal to the same import done by 1.0.
+  0.4 command line opens in 1.0, validates and compares equal to the same import done by 1.0. A file written by the
+  real 1.0 command line opens in 1.1 and compares equal to the design; a 1.1 file with process diagrams opens in 1.0
+  (without the diagrams).
 - **Performance (headless Chrome, software rendering):** 1,000 tables import + layout + first render in 0.43 s, pan
   and drag at 60 frames per second; 5,000 tables in 1.36 s, pan 21.5 ms and drag 25.9 ms median frame at 100% zoom.
   Process diagrams: 2,000 elements import and draw in 0.29 s, 5,000 (the per-diagram limit) in 0.70 s; pan and
   drag at 16 to 19 ms median frame at both sizes. Off-screen shapes are not drawn, far zoomed out shows outlines,
   and dashed lines are cut to the visible area and drawn solid while the view moves.
 
-Not verified: nothing ran against a live server other than PostgreSQL. Exported BPMN was checked by bpmn-moddle and
-the OMG schema, not opened in bpmn.io's web modeler, Camunda Modeler, Signavio or ARIS. No MongoDB server, no Hive, no dbt run, no
-real Teradata, Db2, HANA, Fabric, Oracle, SQL Server or MySQL instance. The Word file was not opened in Microsoft
-Word. Not tested on Windows, Edge or Firefox. Review generated SQL before running it.
+Not verified: nothing ran against a live server other than PostgreSQL. No MongoDB server, no Hive, no dbt run, no
+real Teradata, Db2, HANA, Fabric, Oracle, SQL Server or MySQL instance. Exported BPMN was checked by bpmn-moddle and
+the OMG schema, not opened in the bpmn.io web modeler, Camunda Modeler, Signavio or ARIS. The Word file was not opened
+in Microsoft Word. Not tested on Windows, Edge or Firefox. Review generated SQL before running it.
 
 ## Security
 
@@ -243,7 +246,8 @@ tests/ e2e/ scripts/    vitest suites, Playwright passes, CSP step, SQL checker,
 ```
 
 File format: `.dmj`, JSON (`format: "modeler-dm"`, `version: 1`). Later versions add optional fields only; 0.1 to
-1.0 files open unchanged. 1.1 adds `processDiagrams`. A newer file opened in an older version loses the new fields on save.
+1.0 files open unchanged. 1.1 adds `processDiagrams`. A newer file opened in an older version loses the new fields
+on save.
 
 ## 0.1 feature list
 
