@@ -344,7 +344,7 @@ export function parseDocument(text: string): ModelDocument {
   } catch {
     throw new Error('Not a valid model file (invalid JSON).');
   }
-  if (!isObj(raw) || raw.format !== 'modeler-dm') throw new Error('Not a Modeler file (missing format marker).');
+  if (!isObj(raw) || raw.format !== 'modeler-dm') throw new Error('Not an Open Modeler file (missing format marker).');
   if (raw.version !== 1) throw new Error(`Unsupported file version: ${String(raw.version).slice(0, 20)}.`);
   const models = arr(raw.models, 500).map(parseModel).filter((m): m is DataModel => !!m);
   if (!models.length) throw new Error('The file contains no models.');

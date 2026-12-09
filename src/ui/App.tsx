@@ -212,7 +212,7 @@ function MenuBar() {
   }, [openMenu]);
   return (
     <div className="menubar" ref={ref} role="menubar">
-      <span className="brand">Modeler</span>
+      <span className="brand">Open Modeler</span>
       {menus.map(([name, items]) => (
         <div key={name} className="menu">
           <button
@@ -570,7 +570,7 @@ export function App() {
   useShortcuts();
   const toastText = useStore((s) => s.ui.toast);
   const processOpen = useStore((s) => !!s.ui.processId);
-  const title = useStore((s) => `${s.ui.dirty ? '• ' : ''}${s.ui.fileName || s.doc.name} - Modeler`);
+  const title = useStore((s) => `${s.ui.dirty ? '• ' : ''}${s.ui.fileName || s.doc.name} - Open Modeler`);
   useEffect(() => {
     document.title = title;
   }, [title]);

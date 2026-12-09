@@ -1,4 +1,4 @@
-# Modeler 1.1
+# Open Modeler 1.1
 
 A data modeling tool in the style of ER/Studio Data Architect: conceptual, logical and physical models, forward
 and reverse engineering, compare and merge, governance (glossary, classification, stewardship, lineage), and
@@ -11,9 +11,9 @@ or its `.dm1` file format.
 
 ## Run
 
-- **App:** open `dist/index.html` (shipped as `Modeler.html`) in Chrome or Edge.
-- **Command line:** `node dist-cli/modeler.mjs help` (shipped as `modeler.mjs`; needs Node 18+, no other dependency).
-  The live PostgreSQL commands also need the driver: `npm install pg` in the folder that holds `modeler.mjs`.
+- **App:** open `dist/index.html` (shipped as `open-modeler.html`) in Chrome or Edge.
+- **Command line:** `node dist-cli/open-modeler.mjs help` (shipped as `open-modeler.mjs`; needs Node 18+, no other dependency).
+  The live PostgreSQL commands also need the driver: `npm install pg` in the folder that holds `open-modeler.mjs`.
 - **Develop:** `npm install`, `npm run dev`. **Verify:** `npm test`, `npm run build`, `bash scripts/test_cli.sh`,
   `python e2e/smoke.py` to `smoke7.py`, `python e2e/perf.py [tables]`, `python e2e/perf_bpmn.py [elements]`,
   `python scripts/check_sql.py tests/out`,
@@ -30,7 +30,7 @@ or its `.dm1` file format.
 | Sub-processes | Each sub-process can hold its own diagram: click its + marker to open it, the toolbar button to go back up. Contents nest to 20 levels, copy with their sub-process, and are deleted with it (undo brings them back) |
 | Data link | Activities link to business processes (rows of the CRUD matrix); data objects and stores link to tables or entities of any model. **Check… > Update CRUD Matrix** adds the diagram's CRUD letters to the matrix, contents of sub-processes included. It never removes letters |
 | Checks | 23 BPMN checks: start and end events per pool, dangling elements, sequence flows across pools, message flows inside one pool, gateway conditions and defaults, event-based gateway targets, elements outside every pool, data not linked, links to deleted processes or entities. Each issue selects the element, also inside sub-process contents |
-| BPMN XML | Export and import of BPMN 2.0 with diagram interchange (positions, lanes, waypoints). Sub-process contents are written inside the sub-process with their own BPMNDiagram, as BPMN editors that drill down expect. Links to processes, entities and CRUD letters travel as extension elements and come back by id, then by name. Import keeps what Modeler cannot draw out with a note: boundary events become intermediate events, call activities collapsed sub-processes, message flows into a sub-process's content end at the sub-process |
+| BPMN XML | Export and import of BPMN 2.0 with diagram interchange (positions, lanes, waypoints). Sub-process contents are written inside the sub-process with their own BPMNDiagram, as BPMN editors that drill down expect. Links to processes, entities and CRUD letters travel as extension elements and come back by id, then by name. Import keeps what Open Modeler cannot draw out with a note: boundary events become intermediate events, call activities collapsed sub-processes, message flows into a sub-process's content end at the sub-process |
 | Elsewhere | Explorer section with sub-process contents nested; SVG, PNG, JPEG and print of the open diagram; report section with the diagram and an activity table (HTML and Word); the sample has an Order to Cash process with a sub-process; command line `processes`, `export --format bpmn`, `import file.bpmn`, `validate --process` |
 
 ## New in 1.0
@@ -82,7 +82,7 @@ or its `.dm1` file format.
 | Naming | Table prefix; name templates for primary keys, foreign keys and indexes; physical names translated back to business names when a logical model is generated |
 | Validation | Every rule can be switched off or given another severity per document; identity and foreign-key support checked per platform; subtype rules |
 | Layout | Circular and grid arrangements |
-| Automation | `modeler run script.mjs model.dmj`: your own JavaScript against the model, with the engine's functions as API |
+| Automation | `open-modeler run script.mjs model.dmj`: your own JavaScript against the model, with the engine's functions as API |
 
 Team features (shared repository, check-in/out, roles, approvals, portal, SSO) are out of scope by decision: this is a single-user tool.
 
@@ -95,23 +95,23 @@ mappings with lineage and impact; validation fixes; global search; CSV, JSON Sch
 ## Command line
 
 ```
-modeler validate model.dmj --fail-on warning          # exit 2 when the model has problems
-modeler ddl model.dmj --model Warehouse --out ddl.sql
-modeler drift model.dmj --model Warehouse --ddl dump.sql --sql   # exit 2 + ALTER script when the database drifted
-modeler diff main.dmj branch.dmj --model Warehouse    # review a pull request
-modeler import dump.sql --platform postgres --infer --out reverse.dmj
-modeler export model.dmj --format dbt --model Warehouse --out schema.yml
-modeler import openapi.yaml --out api.dmj              # also .json, .avsc, .proto, .dbml, dbt manifest.json; format guessed
-modeler import events.parquet --out lake.dmj           # reads only the footer of the Parquet file
-modeler export model.dmj --format docx --out dictionary.docx   # also avro, mongodb, crud, html, csv, stm
-modeler export model.dmj --format dbml --model Warehouse       # also xsd, owl
-modeler processes model.dmj                            # process diagrams, sub-process contents marked
-modeler export model.dmj --format bpmn --process "Order to Cash" --out order.bpmn
-modeler import order.bpmn --into model.dmj --out model.dmj     # adds the process to an existing file
-modeler validate model.dmj --process "Order to Cash" --fail-on warning
+open-modeler validate model.dmj --fail-on warning          # exit 2 when the model has problems
+open-modeler ddl model.dmj --model Warehouse --out ddl.sql
+open-modeler drift model.dmj --model Warehouse --ddl dump.sql --sql   # exit 2 + ALTER script when the database drifted
+open-modeler diff main.dmj branch.dmj --model Warehouse    # review a pull request
+open-modeler import dump.sql --platform postgres --infer --out reverse.dmj
+open-modeler export model.dmj --format dbt --model Warehouse --out schema.yml
+open-modeler import openapi.yaml --out api.dmj              # also .json, .avsc, .proto, .dbml, dbt manifest.json; format guessed
+open-modeler import events.parquet --out lake.dmj           # reads only the footer of the Parquet file
+open-modeler export model.dmj --format docx --out dictionary.docx   # also avro, mongodb, crud, html, csv, stm
+open-modeler export model.dmj --format dbml --model Warehouse       # also xsd, owl
+open-modeler processes model.dmj                            # process diagrams, sub-process contents marked
+open-modeler export model.dmj --format bpmn --process "Order to Cash" --out order.bpmn
+open-modeler import order.bpmn --into model.dmj --out model.dmj     # adds the process to an existing file
+open-modeler validate model.dmj --process "Order to Cash" --fail-on warning
 export MODELER_DB_URL=postgres://me@db:5432/sales     # keeps the password out of the command line
-modeler db-drift model.dmj --model Warehouse --schema public --sql
-modeler db-apply model.dmj --model Warehouse --yes     # add --allow-drop to permit dropping tables or columns
+open-modeler db-drift model.dmj --model Warehouse --schema public --sql
+open-modeler db-apply model.dmj --model Warehouse --yes     # add --allow-drop to permit dropping tables or columns
 ```
 
 Model files are plain, deterministic JSON, so they diff and merge in git.
@@ -125,7 +125,7 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   `.dm1`, XMI): no accounts, specifications or sample files to build and test against.
 - **Team features** (shared repository, check-in/out, approvals): out of scope by decision; this is a single-user tool.
 - **In-app macro recorder.** The page's security policy forbids running code typed into it; automation runs through
-  `modeler run script.mjs`.
+  `open-modeler run script.mjs`.
 - **Known limits:** manual routing moves the middle segment of a line only; there are no free waypoints.
   Force-directed layout falls back to the hierarchical layout above 400 entities. JSON Schema references to other
   files and Protobuf imports of other files are not followed. dbt columns without `data_type` are typed as text.
@@ -142,7 +142,7 @@ Model files are plain, deterministic JSON, so they diff and merge in git.
   the outer process are drawn to the sub-process. The XML reader takes UTF-8, UTF-16 and any encoding the XML
   declaration names that the browser knows; it refuses DOCTYPEs. Read and tested: files as bpmn-moddle writes them
   (the library bpmn.io and Camunda Modeler save with) and the Signavio, Bizagi, Yaoqiang and Case Agile files of the
-  bpmn-moddle test suite. No other BPMN tool was run to open Modeler's output.
+  bpmn-moddle test suite. No other BPMN tool was run to read its exports.
 
 ## Verification status
 
@@ -248,6 +248,10 @@ tests/ e2e/ scripts/    vitest suites, Playwright passes, CSP step, SQL checker,
 File format: `.dmj`, JSON (`format: "modeler-dm"`, `version: 1`). Later versions add optional fields only; 0.1 to
 1.0 files open unchanged. 1.1 adds `processDiagrams`. A newer file opened in an older version loses the new fields
 on save.
+
+The project was called Modeler up to 1.1. The identifiers stored in files and scripts keep that name, so existing
+files and pipelines work: the `modeler-dm` format marker, the `urn:modeler:bpmn:1` BPMN extension namespace and
+`MODELER_DB_URL`. The command line is now `open-modeler.mjs`.
 
 ## 0.1 feature list
 

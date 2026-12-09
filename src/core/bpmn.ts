@@ -69,7 +69,7 @@ export function flowProblem(kind: BpmnFlowKind, s: BpmnNode | undefined, t: Bpmn
       for (const n of [s, t]) if (n && !isActivity(n.kind) && !isEvent(n.kind)) return 'a message flow connects pools, events and activities';
       return undefined;
     case 'association':
-      // BPMN lets an association link any two elements; Modeler draws them between shapes, not pools.
+      // BPMN lets an association link any two elements; Open Modeler draws them between shapes, not pools.
       if (!s || !t) return 'an association links two elements, not pools';
       return undefined;
     case 'data': {
@@ -830,7 +830,7 @@ const nodePrefix = (n: BpmnNode): string =>
 const ncName = (s: string): string => s.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80) || 'x';
 
 /**
- * BPMN 2.0 XML of one diagram, with diagram interchange (positions) and Modeler's links as
+ * BPMN 2.0 XML of one diagram, with diagram interchange (positions) and Open Modeler's links as
  * extensions. Sub-processes that have a content diagram carry it inside them, with its own
  * BPMNDiagram, as BPMN editors that drill down into collapsed sub-processes expect.
  */
@@ -1001,7 +1001,7 @@ export function bpmnXml(doc: ModelDocument, root: ProcessDiagram): string {
   const out: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<bpmn:definitions xmlns:bpmn="${BPMN_NS}" xmlns:bpmndi="${BPMNDI_NS}" xmlns:dc="${DC_NS}" xmlns:di="${DI_NS}" xmlns:xsi="${XSI_NS}" ` +
-      `xmlns:modeler="${MODELER_NS}" id="${definitions}" name="${esc(d.name)}" targetNamespace="urn:modeler:process" exporter="Modeler" exporterVersion="${BPMN_EXPORTER_VERSION}">`,
+      `xmlns:modeler="${MODELER_NS}" id="${definitions}" name="${esc(d.name)}" targetNamespace="urn:modeler:process" exporter="Open Modeler" exporterVersion="${BPMN_EXPORTER_VERSION}">`,
   ];
   // Which process each node of the top diagram belongs to: one per pool, or one for the whole diagram.
   const procOf = new Map<Id, string>();
@@ -1268,7 +1268,7 @@ export interface BpmnImportResult {
   notes: string[];
 }
 
-/** Elements that carry no drawing of their own, or that Modeler keeps elsewhere: not reported as skipped. */
+/** Elements that carry no drawing of their own, or that Open Modeler keeps elsewhere: not reported as skipped. */
 const QUIET = new Set([
   'laneSet', 'participant', 'messageFlow', 'dataObject', 'documentation', 'extensionElements', 'property', 'ioSpecification',
   'incoming', 'outgoing', 'dataInputAssociation', 'dataOutputAssociation', 'multiInstanceLoopCharacteristics', 'standardLoopCharacteristics',
@@ -1277,7 +1277,7 @@ const QUIET = new Set([
 
 /**
  * Reads a BPMN 2.0 file into new process diagrams of `doc` (pushed to doc.processDiagrams): one
- * for the file, one more for the content of each sub-process. Links written by Modeler (business
+ * for the file, one more for the content of each sub-process. Links written by Open Modeler (business
  * processes, entities, CRUD letters) are restored by id, then by name; a business process that
  * cannot be found is created.
  */
@@ -1560,7 +1560,7 @@ export function importBpmn(doc: ModelDocument, text: string, fallbackName = 'Imp
   }
   if (lifted) notes.push(`${lifted} flow(s) to elements inside sub-processes were drawn to the sub-process itself.`);
   if (crossDropped) notes.push(`${crossDropped} flow(s) between a sub-process's content and the outside were not imported.`);
-  if (unknown) notes.push(`${unknown} element(s) of kinds Modeler does not draw were skipped.`);
+  if (unknown) notes.push(`${unknown} element(s) of kinds Open Modeler does not draw were skipped.`);
   if (overLimit) notes.push(`${overLimit} element(s) beyond the limit of ${MAX_NODES} per diagram were skipped.`);
   if (autoPlaced) notes.push(`${autoPlaced} element(s) had no position in the file and were laid out in rows.`);
   if (!top.nodes.length && !top.pools.length) throw new Error('The BPMN file has no process elements.');

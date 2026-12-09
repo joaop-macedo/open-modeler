@@ -24,7 +24,7 @@ export async function connect(url: string | undefined): Promise<Db> {
     const mod = await import('pg');
     pg = ((mod as unknown as { default?: typeof import('pg') }).default ?? mod) as typeof import('pg');
   } catch {
-    throw new DbError('The PostgreSQL driver is not installed. Run "npm install pg" in the folder that holds modeler.mjs.');
+    throw new DbError('The PostgreSQL driver is not installed. Run "npm install pg" in the folder that holds open-modeler.mjs.');
   }
   const client = new pg.Client(target ? { connectionString: target } : {});
   try {

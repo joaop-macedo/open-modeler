@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Exercises the built command line (dist-cli/modeler.mjs) against fixtures written by `npm test`.
+# Exercises the built command line (dist-cli/open-modeler.mjs) against fixtures written by `npm test`.
 set -u
 cd "$(dirname "$0")/.."
-CLI="node dist-cli/modeler.mjs"
+CLI="node dist-cli/open-modeler.mjs"
 O=tests/out
 fail=0
 check() { # check <label> <expected exit> <actual exit> [grep pattern] [file]

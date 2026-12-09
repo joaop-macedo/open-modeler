@@ -1,5 +1,5 @@
 /**
- * Modeler command line: the same engine as the desktop app, for CI/CD pipelines.
+ * Open Modeler command line: the same engine as the desktop app, for CI/CD pipelines.
  * Reads .dmj model files, SQL scripts and schema files from disk. The only commands that open a
  * network connection are db-import, db-drift and db-apply, and only to the database you name.
  *
@@ -36,7 +36,7 @@ import type { ProcessDiagram } from '../src/core/types';
 import { addAuditColumns, applyDomainChecks, applyScd } from '../src/core/patterns';
 import { connect, DbError } from './db';
 
-const HELP = `modeler <command> [options]
+const HELP = `open-modeler <command> [options]
 
   validate <file.dmj> [--model NAME | --process NAME] [--fail-on error|warning|info]
                                                                       lint models and process diagrams; exit 2 when problems
@@ -55,7 +55,7 @@ const HELP = `modeler <command> [options]
   processes <file.dmj>                                                list the process diagrams in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
-Live PostgreSQL (needs "npm install pg" next to modeler.mjs; connection from --url or MODELER_DB_URL):
+Live PostgreSQL (needs "npm install pg" next to open-modeler.mjs; connection from --url or MODELER_DB_URL):
   db-import [--schema public] [--infer] [--out FILE.dmj]              reverse engineer a live schema into a model file
   db-drift  <file.dmj> --model NAME [--schema public] [--sql]         compare a physical model with the live schema; exit 2 on drift
   db-apply  <file.dmj> --model NAME [--schema public] [--yes] [--allow-drop]
@@ -174,7 +174,7 @@ function emit(text: string | Uint8Array, out: string | true | undefined): void {
   }
 }
 
-/** Functions handed to automation scripts (modeler run). */
+/** Functions handed to automation scripts (open-modeler run). */
 const scriptApi = {
   ...modelApi, addSubtype, deriveModel, validateModel, generateDDL, compareModels, describeOp, opsToSql, importSql, applyNaming, uid,
   importInterop, avroSchema, mongoValidators, applyScd, addAuditColumns, applyDomainChecks,
@@ -425,7 +425,7 @@ async function run(argv: string[]): Promise<number> {
   }
 }
 
-// A closed pipe (e.g. `modeler ... | head`) is not an error.
+// A closed pipe (e.g. `open-modeler ... | head`) is not an error.
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE') process.exit(0);
   throw err;

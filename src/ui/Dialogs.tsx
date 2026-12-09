@@ -782,7 +782,7 @@ const PROCESS_SHORTCUTS: [string, string][] = [
 export function HelpDialog() {
   const [tab, setTab] = useState<'models' | 'processes'>(() => (getState().ui.processId ? 'processes' : 'models'));
   return (
-    <Modal title="Help - Modeler 1.1.0" width={720} footer={<button onClick={closeDialog}>Close</button>}>
+    <Modal title="Help - Open Modeler 1.1.0" width={720} footer={<button onClick={closeDialog}>Close</button>}>
       <Tabs tabs={[['models', 'Data models'], ['processes', 'Process diagrams (BPMN 2.0)']]} value={tab} onChange={setTab} />
       {tab === 'models' ? (
         <>

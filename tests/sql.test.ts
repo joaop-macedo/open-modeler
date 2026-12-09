@@ -384,7 +384,7 @@ describe('file format', () => {
 
   it('rejects files that are not models and repairs broken references', () => {
     expect(() => parseDocument('not json')).toThrow(/invalid JSON/);
-    expect(() => parseDocument('{"format":"other"}')).toThrow(/Not a Modeler file/);
+    expect(() => parseDocument('{"format":"other"}')).toThrow(/Not an Open Modeler file/);
     expect(() => parseDocument('{"format":"modeler-dm","version":2,"models":[]}')).toThrow(/version/);
     expect(() => parseDocument('{"format":"modeler-dm","version":1,"models":[]}')).toThrow(/no models/);
     const hostile = JSON.stringify({

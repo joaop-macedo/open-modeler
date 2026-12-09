@@ -4026,7 +4026,7 @@ function parseDocument$1(text) {
 	} catch {
 		throw new Error("Not a valid model file (invalid JSON).");
 	}
-	if (!isObj$1(raw) || raw.format !== "modeler-dm") throw new Error("Not a Modeler file (missing format marker).");
+	if (!isObj$1(raw) || raw.format !== "modeler-dm") throw new Error("Not an Open Modeler file (missing format marker).");
 	if (raw.version !== 1) throw new Error(`Unsupported file version: ${String(raw.version).slice(0, 20)}.`);
 	const models = arr(raw.models, 500).map(parseModel).filter((m) => !!m);
 	if (!models.length) throw new Error("The file contains no models.");
@@ -5810,7 +5810,7 @@ var nodePrefix = (n) => n.kind === "dataObject" ? "DataObjectReference" : n.kind
 /** Internal ids may hold any character: XML ids keep letters, digits, '_', '-' and '.'. */
 var ncName$1 = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "x";
 /**
-* BPMN 2.0 XML of one diagram, with diagram interchange (positions) and Modeler's links as
+* BPMN 2.0 XML of one diagram, with diagram interchange (positions) and Open Modeler's links as
 * extensions. Sub-processes that have a content diagram carry it inside them, with its own
 * BPMNDiagram, as BPMN editors that drill down into collapsed sub-processes expect.
 */
@@ -5965,7 +5965,7 @@ function bpmnXml(doc, root) {
 	};
 	const top = scopeOf(root, false);
 	const d = root;
-	const out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", `<bpmn:definitions xmlns:bpmn="${BPMN_NS}" xmlns:bpmndi="${BPMNDI_NS}" xmlns:dc="${DC_NS}" xmlns:di="${DI_NS}" xmlns:xsi="${XSI_NS}" xmlns:modeler="${MODELER_NS}" id="${claim(`Definitions_${d.id}`)}" name="${esc(d.name)}" targetNamespace="urn:modeler:process" exporter="Modeler" exporterVersion="${BPMN_EXPORTER_VERSION}">`];
+	const out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", `<bpmn:definitions xmlns:bpmn="${BPMN_NS}" xmlns:bpmndi="${BPMNDI_NS}" xmlns:dc="${DC_NS}" xmlns:di="${DI_NS}" xmlns:xsi="${XSI_NS}" xmlns:modeler="${MODELER_NS}" id="${claim(`Definitions_${d.id}`)}" name="${esc(d.name)}" targetNamespace="urn:modeler:process" exporter="Open Modeler" exporterVersion="${BPMN_EXPORTER_VERSION}">`];
 	const procOf = /* @__PURE__ */ new Map();
 	const processes = [];
 	const poolProc = new Map(d.pools.map((p) => [p.id, claim(`Process_${p.id}`)]));
@@ -6234,7 +6234,7 @@ var DEF_KIND = {
 	terminateEventDefinition: "terminate",
 	compensateEventDefinition: "compensation"
 };
-/** Elements that carry no drawing of their own, or that Modeler keeps elsewhere: not reported as skipped. */
+/** Elements that carry no drawing of their own, or that Open Modeler keeps elsewhere: not reported as skipped. */
 var QUIET = /* @__PURE__ */ new Set([
 	"laneSet",
 	"participant",
@@ -6259,7 +6259,7 @@ var QUIET = /* @__PURE__ */ new Set([
 ]);
 /**
 * Reads a BPMN 2.0 file into new process diagrams of `doc` (pushed to doc.processDiagrams): one
-* for the file, one more for the content of each sub-process. Links written by Modeler (business
+* for the file, one more for the content of each sub-process. Links written by Open Modeler (business
 * processes, entities, CRUD letters) are restored by id, then by name; a business process that
 * cannot be found is created.
 */
@@ -6611,7 +6611,7 @@ function importBpmn(doc, text, fallbackName = "Imported process") {
 	}
 	if (lifted) notes.push(`${lifted} flow(s) to elements inside sub-processes were drawn to the sub-process itself.`);
 	if (crossDropped) notes.push(`${crossDropped} flow(s) between a sub-process's content and the outside were not imported.`);
-	if (unknown) notes.push(`${unknown} element(s) of kinds Modeler does not draw were skipped.`);
+	if (unknown) notes.push(`${unknown} element(s) of kinds Open Modeler does not draw were skipped.`);
 	if (overLimit) notes.push(`${overLimit} element(s) beyond the limit of ${MAX_NODES} per diagram were skipped.`);
 	if (autoPlaced) notes.push(`${autoPlaced} element(s) had no position in the file and were laid out in rows.`);
 	if (!top.nodes.length && !top.pools.length) throw new Error("The BPMN file has no process elements.");
@@ -14862,7 +14862,7 @@ function dbmlDefault(v) {
 }
 /** The model as DBML: tables, keys, indexes, checks, references, table groups and diagram notes. */
 function dbmlExport(model) {
-	const out = [`// Model "${model.name.replace(/[\r\n]/g, " ")}" exported by Modeler.`, ""];
+	const out = [`// Model "${model.name.replace(/[\r\n]/g, " ")}" exported by Open Modeler.`, ""];
 	out.push(`Project ${q$1(model.name)} {`);
 	if (model.platform) out.push(`  database_type: ${str(DB_LABEL[model.platform] ?? model.platform)}`);
 	out.push("}", "");
@@ -17194,7 +17194,7 @@ function xmlSchema(model, domains = []) {
 	const doc = (text, pad) => text?.trim() ? [`${pad}<xs:annotation><xs:documentation>${xml(text.trim())}</xs:documentation></xs:annotation>`] : [];
 	const out = [
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-		`<!-- XML Schema for model "${xml(model.name).replace(/--/g, "- -")}", generated by Modeler. -->`,
+		`<!-- XML Schema for model "${xml(model.name).replace(/--/g, "- -")}", generated by Open Modeler. -->`,
 		"<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" elementFormDefault=\"qualified\">",
 		`  <xs:element name="${root}">`,
 		"    <xs:complexType>",
@@ -17425,7 +17425,7 @@ async function connect(url) {
 		const mod = await import("pg");
 		pg = mod.default ?? mod;
 	} catch {
-		throw new DbError("The PostgreSQL driver is not installed. Run \"npm install pg\" in the folder that holds modeler.mjs.");
+		throw new DbError("The PostgreSQL driver is not installed. Run \"npm install pg\" in the folder that holds open-modeler.mjs.");
 	}
 	const client = new pg.Client(target ? { connectionString: target } : {});
 	try {
@@ -17449,15 +17449,15 @@ async function connect(url) {
 		close: () => client.end()
 	};
 }
-// cli/modeler.ts
+// cli/open-modeler.ts
 /**
-* Modeler command line: the same engine as the desktop app, for CI/CD pipelines.
+* Open Modeler command line: the same engine as the desktop app, for CI/CD pipelines.
 * Reads .dmj model files, SQL scripts and schema files from disk. The only commands that open a
 * network connection are db-import, db-drift and db-apply, and only to the database you name.
 *
 * Exit codes: 0 ok, 1 usage or input error, 2 a check failed (validation problems, drift, differences).
 */
-var HELP = `modeler <command> [options]
+var HELP = `open-modeler <command> [options]
 
   validate <file.dmj> [--model NAME | --process NAME] [--fail-on error|warning|info]
                                                                       lint models and process diagrams; exit 2 when problems
@@ -17476,7 +17476,7 @@ var HELP = `modeler <command> [options]
   processes <file.dmj>                                                list the process diagrams in a file
   run      <script.mjs> <file.dmj> [--out FILE.dmj]                   run your own automation script against a model file
 
-Live PostgreSQL (needs "npm install pg" next to modeler.mjs; connection from --url or MODELER_DB_URL):
+Live PostgreSQL (needs "npm install pg" next to open-modeler.mjs; connection from --url or MODELER_DB_URL):
   db-import [--schema public] [--infer] [--out FILE.dmj]              reverse engineer a live schema into a model file
   db-drift  <file.dmj> --model NAME [--schema public] [--sql]         compare a physical model with the live schema; exit 2 on drift
   db-apply  <file.dmj> --model NAME [--schema public] [--yes] [--allow-drop]
@@ -17592,7 +17592,7 @@ function emit(text, out) {
 	} else if (typeof text !== "string") throw new UsageError("This format is binary: pass --out FILE.");
 	else process.stdout.write(text.endsWith("\n") ? text : text + "\n");
 }
-/** Functions handed to automation scripts (modeler run). */
+/** Functions handed to automation scripts (open-modeler run). */
 var scriptApi = {
 	...model_exports,
 	addSubtype,

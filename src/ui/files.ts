@@ -11,7 +11,7 @@ interface FileType {
   extensions: string[];
 }
 
-export const MODEL_FILE: FileType = { description: 'Modeler data model', mime: 'application/json', extensions: ['.dmj', '.json'] };
+export const MODEL_FILE: FileType = { description: 'Open Modeler data model', mime: 'application/json', extensions: ['.dmj', '.json'] };
 export const SQL_FILE: FileType = { description: 'SQL script', mime: 'text/plain', extensions: ['.sql', '.ddl', '.txt'] };
 export const HTML_FILE: FileType = { description: 'HTML document', mime: 'text/html', extensions: ['.html'] };
 export const SVG_FILE: FileType = { description: 'SVG image', mime: 'image/svg+xml', extensions: ['.svg'] };

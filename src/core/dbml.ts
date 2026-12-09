@@ -45,7 +45,7 @@ function dbmlDefault(v: string): string | null {
 
 /** The model as DBML: tables, keys, indexes, checks, references, table groups and diagram notes. */
 export function dbmlExport(model: DataModel): string {
-  const out: string[] = [`// Model "${model.name.replace(/[\r\n]/g, ' ')}" exported by Modeler.`, ''];
+  const out: string[] = [`// Model "${model.name.replace(/[\r\n]/g, ' ')}" exported by Open Modeler.`, ''];
   out.push(`Project ${q(model.name)} {`);
   if (model.platform) out.push(`  database_type: ${str(DB_LABEL[model.platform] ?? model.platform)}`);
   out.push('}', '');

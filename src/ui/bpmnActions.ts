@@ -188,7 +188,7 @@ export async function exportBpmn(id?: Id): Promise<void> {
   }
 }
 
-/** Reads a BPMN 2.0 file written by Modeler or another BPMN tool into a new process diagram. */
+/** Reads a BPMN 2.0 file written by Open Modeler or another BPMN tool into a new process diagram. */
 export async function importBpmnFile(): Promise<void> {
   let file: { name: string; text: string } | null = null;
   try {
