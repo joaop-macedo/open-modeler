@@ -1,0 +1,10 @@
+Open Modeler
+Copyright 2026 João Paulo Macedo
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party test fixtures, under their own terms:
+- tests/fixtures/bpmn-corpus: BPMN files from the bpmn-moddle test suite,
+  MIT License (see tests/fixtures/bpmn-corpus/LICENSE-bpmn-moddle.txt).
+- tests/fixtures/bpmn-xsd: the BPMN 2.0 XML Schema files published by the
+  Object Management Group (OMG), as distributed with bpmn-moddle.

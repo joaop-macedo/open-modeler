@@ -253,6 +253,11 @@ The project was called Modeler up to 1.1. The identifiers stored in files and sc
 files and pipelines work: the `modeler-dm` format marker, the `urn:modeler:bpmn:1` BPMN extension namespace and
 `MODELER_DB_URL`. The command line is now `open-modeler.mjs`.
 
+## License
+
+Apache License 2.0: see `LICENSE` and `NOTICE`. Test fixtures from other projects keep their own licenses, listed
+in `NOTICE`.
+
 ## 0.1 feature list
 
 Logical and physical models; entities, attributes, primary and alternate keys, indexes, views; identifying,

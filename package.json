@@ -3,6 +3,7 @@
   "private": true,
   "description": "Open Modeler: data modeling (conceptual, logical, physical), forward and reverse engineering, governance and BPMN 2.0 process diagrams, in one HTML file and a command line",
   "version": "1.1.0",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
