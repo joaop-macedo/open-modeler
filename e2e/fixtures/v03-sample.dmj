@@ -64,7 +64,7 @@
      ],
      "termId": "term1",
      "owner": "Sales Operations",
-     "steward": "J. Macedo"
+     "steward": "R. Almeida"
     },
     {
      "id": "2l4r2b142l4a5g1e",
@@ -536,7 +536,7 @@
      ],
      "termId": "term1",
      "owner": "Sales Operations",
-     "steward": "J. Macedo"
+     "steward": "R. Almeida"
     },
     {
      "id": "1g62110k5u002z4g",
@@ -1038,7 +1038,7 @@
      ],
      "termId": "term1",
      "owner": "Sales Operations",
-     "steward": "J. Macedo",
+     "steward": "R. Almeida",
      "storage": "WITH (fillfactor = 90)"
     },
     {
@@ -1598,7 +1598,7 @@
      ],
      "termId": "term1",
      "owner": "Sales Operations",
-     "steward": "J. Macedo",
+     "steward": "R. Almeida",
      "storage": "WITH (fillfactor = 90)"
     },
     {

@@ -25,7 +25,7 @@ function governed() {
   const logical = doc.models[0];
   const customer = t(logical, 'Customer');
   customer.owner = 'Sales Operations';
-  customer.steward = 'J. Macedo';
+  customer.steward = 'R. Almeida';
   customer.role = 'dimension';
   customer.tags = ['Confidential'];
   c(customer, 'Email Address').tags = ['PII'];
@@ -236,7 +236,7 @@ describe('exports', () => {
     doc.models.push(phys);
     const csv = dictionaryCsv(doc);
     // one row per entity with its own values, then one per attribute with the attribute's
-    expect(csv).toContain('Logical,Logical,,Customer,,Dimension,,,,,,,Confidential,Customer,Sales Operations,J. Macedo,A person or organization that places orders.,,,');
+    expect(csv).toContain('Logical,Logical,,Customer,,Dimension,,,,,,,Confidential,Customer,Sales Operations,R. Almeida,A person or organization that places orders.,,,');
     expect(csv).toContain('Logical,Logical,,Customer,Email Address,,VARCHAR(255),Y,,,,,PII,,,,,,,');
     expect(csv.split('\r\n').length).toBeGreaterThan(40);
 
